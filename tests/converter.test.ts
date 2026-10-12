@@ -1,19 +1,99 @@
-import { readFileSync } from 'node:fs'
+import {
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
     compileScript,
     compileTemplate,
     parse as parseSfc,
 } from '@vue/compiler-sfc'
 import { parse as parseBabel } from '@babel/parser'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import {convertReactToVue, convertVueToReact, ReactToVueConversionError} from '../src/index.js'
 
+const testComponentsDirectory = mkdtempSync(
+    join(tmpdir(), 'vue-react-transpiler-test-components-'),
+)
+
+afterAll(() => {
+    rmSync(testComponentsDirectory, { recursive: true, force: true })
+})
+
+function createTestComponent(fileName: string, source: string): string {
+    const filePath = join(testComponentsDirectory, fileName)
+    writeFileSync(filePath, source)
+    return readFileSync(filePath, 'utf8')
+}
+
 describe('convertVueToReact', () => {
-    it('converts the UserProfile Vue example with typed props and a watch source', () => {
-        const vueSource = readFileSync(
-            new URL('../examples/UserProfile.vue', import.meta.url),
-            'utf8',
-        )
+    it('converts a UserProfile Vue component with typed props and a watch source', () => {
+        const vueSource = createTestComponent('UserProfile.vue', `
+<script setup lang="ts">
+import { ref, watch, onMounted, onUnmounted } from 'vue';
+
+interface User {
+  id: number;
+  name: string;
+}
+
+interface UserProfileProps {
+  userId: number;
+  onLoaded?: (user: User) => void;
+}
+
+const { userId, onLoaded } = defineProps<UserProfileProps>();
+const user = ref<User | null>(null);
+const loading = ref(false);
+const error = ref<string | null>(null);
+
+const __runEffect0 = () => {
+  const controller = new AbortController();
+  const loadUser = async () => {
+    loading.value = true;
+    error.value = null;
+    try {
+      const response = await fetch(\`/api/users/\${userId}\`, {
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        throw new Error('Unable to load user');
+      }
+      const nextUser: User = await response.json();
+      user.value = nextUser;
+      onLoaded?.(nextUser);
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        error.value = cause instanceof Error ? cause.message : String(cause);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        loading.value = false;
+      }
+    }
+  };
+  void loadUser();
+  return () => {
+    controller.abort();
+  };
+};
+
+let __cleanupEffect0: (() => void) | undefined;
+onMounted(() => { __cleanupEffect0 = __runEffect0(); });
+watch(() => [userId, onLoaded], () => {
+  __cleanupEffect0?.();
+  __cleanupEffect0 = __runEffect0();
+}, { flush: 'post' });
+onUnmounted(() => { __cleanupEffect0?.(); });
+</script>
+
+<template>
+  <section><p>{{ loading ? 'Loading...' : user?.name ?? 'User not found' }}</p><p>{{ error }}</p><button :disabled="loading" @click="() => user = null">Clear</button></section>
+</template>
+`)
         const result = convertVueToReact(vueSource, {
             componentName: 'UserProfile',
         })
@@ -25,7 +105,15 @@ describe('convertVueToReact', () => {
         expect(result.code).toContain('userId: number;')
         expect(result.code).toContain('onLoaded?: (user: User) => void;')
         expect(result.code).toContain('React.useEffect')
-        expect(result.code).toContain('React.useState(() => null)')
+        expect(result.code).toContain('React.useState<User | null>(null)')
+        expect(result.code).toContain('React.useState<string | null>(null)')
+        expect(result.code).toContain('export interface User {')
+        expect(result.code).toContain('export interface UserProfileProps {')
+        expect(result.code).toContain(
+            'export default function UserProfile({',
+        )
+        expect(result.code.match(/interface UserProfileProps \{/g)).toHaveLength(1)
+        expect(result.code).not.toContain('React.FC')
         expect(result.code).not.toContain("from 'vue'")
         expect(result.code).not.toContain('.value')
         expect(() => parseBabel(result.code, {
@@ -147,7 +235,7 @@ describe('convertVueToReact', () => {
             </template>
         `, { componentName: 'ComposableExample' })
 
-        expect(result.code).toContain('React.useState(() => 0)')
+        expect(result.code).toContain('React.useState(0)')
         expect(result.code).toContain('React.useMemo')
         expect(result.code).toContain('React.useRef(false)')
         expect(result.code).toContain('React.useEffect')
@@ -256,11 +344,62 @@ describe('convertVueToReact', () => {
 })
 
 describe('convertReactToVue', () => {
-    it('converts the Button TSX example into a Vue single-file component', () => {
-        const reactSource = readFileSync(
-            new URL('../examples/Button.tsx', import.meta.url),
-            'utf8',
+    it('converts a default-exported function component without retaining its React body in the Vue script', () => {
+        const result = convertReactToVue(`
+            import { useState } from 'react';
+
+            interface CounterProps {
+                label: string;
+            }
+
+            export default function Counter({ label }: CounterProps) {
+                const [count, setCount] = useState(0);
+                return (
+                    <section>
+                        <p>{label}: {count}</p>
+                        <button onClick={() => setCount(count + 1)}>Increment</button>
+                    </section>
+                );
+            }
+        `)
+        const parsed = parseSfc(result.code)
+        const script = parsed.descriptor.scriptSetup
+        const template = parsed.descriptor.template
+
+        expect(result.componentName).toBe('Counter')
+        expect(parsed.errors).toEqual([])
+        expect(script?.content).toContain('const count = ref(0);')
+        expect(script?.content).not.toContain('export default function Counter')
+        expect(script?.content).not.toContain('useState')
+        expect(template?.content).toContain(
+            '<button @click="() => count = count + 1">Increment</button>',
         )
+        expect(() =>
+            compileScript(parsed.descriptor, { id: 'counter' }),
+        ).not.toThrow()
+        expect(
+            compileTemplate({
+                source: template?.content ?? '',
+                filename: 'Counter.vue',
+                id: 'counter',
+            }).errors,
+        ).toEqual([])
+    })
+
+    it('converts a Button TSX component into a Vue single-file component', () => {
+        const reactSource = createTestComponent('Button.tsx', `
+interface ComponentProps {
+  msg: string;
+  disabled: boolean;
+  type: 'button' | 'submit' | 'reset' | undefined;
+  onClick?: () => void;
+}
+
+export const Component: React.FC<ComponentProps> = (props: ComponentProps) => {
+  const { msg, disabled, type, onClick } = props;
+  return <button type={type} disabled={disabled} onClick={() => onClick?.()}>{msg}</button>;
+};
+`)
 
         const result = convertReactToVue(reactSource, {
             componentName: 'Button',
@@ -326,10 +465,64 @@ describe('convertReactToVue', () => {
     })
 
     it('converts state and async effects in a realistic component', () => {
-        const reactSource = readFileSync(
-            new URL('../examples/UserProfile.tsx', import.meta.url),
-            'utf8',
-        )
+        const reactSource = createTestComponent('UserProfile.tsx', `
+import { useEffect, useState } from 'react';
+
+interface User {
+  id: number;
+  name: string;
+}
+
+interface UserProfileProps {
+  userId: number;
+  onLoaded?: (user: User) => void;
+}
+
+export function UserProfile({ userId, onLoaded }: UserProfileProps) {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const loadUser = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await fetch(\`/api/users/\${userId}\`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new Error('Unable to load user');
+        }
+        const nextUser: User = await response.json();
+        setUser(nextUser);
+        onLoaded?.(nextUser);
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    };
+    void loadUser();
+    return () => {
+      controller.abort();
+    };
+  }, [userId, onLoaded]);
+
+  return (
+    <section>
+      <p>{loading ? 'Loading...' : user?.name ?? 'User not found'}</p>
+      <p>{error}</p>
+      <button disabled={loading} onClick={() => setUser(null)}>Clear</button>
+    </section>
+  );
+}
+`)
         const result = convertReactToVue(reactSource)
         const parsed = parseSfc(result.code)
         const script = parsed.descriptor.scriptSetup
