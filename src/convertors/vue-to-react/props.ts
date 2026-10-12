@@ -37,6 +37,34 @@ function getFirstTypeArgument(
         : null
 }
 
+export function extractPropsTypeName(
+    scriptSource: string,
+): string | null {
+    const ast = parseScriptAst(scriptSource)
+    let propsTypeName: string | null = null
+
+    traverse(ast, {
+        CallExpression(path: NodePath<t.CallExpression>) {
+            if (
+                !t.isIdentifier(path.node.callee, { name: 'defineProps' })
+            ) {
+                return
+            }
+
+            const propsType = getFirstTypeArgument(path.node)
+            if (
+                propsType &&
+                t.isTSTypeReference(propsType) &&
+                t.isIdentifier(propsType.typeName)
+            ) {
+                propsTypeName = propsType.typeName.name
+            }
+        },
+    })
+
+    return propsTypeName
+}
+
 function getSignatureParameters(
     signature: t.TSCallSignatureDeclaration,
 ): Array<
