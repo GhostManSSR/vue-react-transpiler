@@ -58,7 +58,7 @@ function createComponent(
     emitInfo: EmitInfo | null,
     template: t.JSXElement,
     scriptStatements: t.Statement[],
-): t.VariableDeclaration {
+): t.FunctionDeclaration {
     const names = [
         ...props.map((prop) => prop.name),
         ...(emitInfo?.events ?? []).map(eventNameToReactProp),
@@ -73,52 +73,21 @@ function createComponent(
         ),
     )
 
-    const propsParameter = t.identifier('props')
-
+    const propsParameter = t.objectPattern(destructuredProperties)
     propsParameter.typeAnnotation = t.tsTypeAnnotation(
         t.tsTypeReference(
             t.identifier(`${componentName}Props`),
         ),
     )
 
-    const destructureProps = t.variableDeclaration('const', [
-        t.variableDeclarator(
-            t.objectPattern(destructuredProperties),
-            propsParameter,
-        ),
-    ])
-
-    const componentFunction = t.arrowFunctionExpression(
+    return t.functionDeclaration(
+        t.identifier(componentName),
         [propsParameter],
         t.blockStatement([
-            destructureProps,
             ...scriptStatements,
             t.returnStatement(template),
         ]),
     )
-
-    const componentIdentifier = t.identifier(componentName)
-
-    componentIdentifier.typeAnnotation = t.tsTypeAnnotation(
-        t.tsTypeReference(
-            t.tsQualifiedName(
-                t.identifier('React'),
-                t.identifier('FC'),
-            ),
-            t.tsTypeParameterInstantiation([
-                t.tsTypeReference(
-                    t.identifier(`${componentName}Props`),
-                ),
-            ]),
-        ),
-    )
-
-    return t.variableDeclaration('const', [
-        t.variableDeclarator(
-            componentIdentifier,
-            componentFunction,
-        ),
-    ])
 }
 
 export function generateReactCode(
@@ -130,6 +99,7 @@ export function generateReactCode(
         states?: Map<string, ComposableState>
         moduleStatements?: t.Statement[]
         componentStatements?: t.Statement[]
+        propsTypeName?: string | null
     } = {},
 ): string {
     const jsxElement = parseAndTransformTemplate(
@@ -155,7 +125,9 @@ export function generateReactCode(
             return !(
                 (t.isTSInterfaceDeclaration(declaration) ||
                     t.isTSTypeAliasDeclaration(declaration)) &&
-                declaration.id.name === `${componentName}Props`
+                [options.propsTypeName, `${componentName}Props`].includes(
+                    declaration.id.name,
+                )
             )
         }),
 
@@ -167,7 +139,7 @@ export function generateReactCode(
             ),
         ),
 
-        t.exportNamedDeclaration(
+        t.exportDefaultDeclaration(
             createComponent(
                 componentName,
                 props,
