@@ -308,17 +308,31 @@ function prepareScript(
     const declarations = program.body
         .filter((statement) => {
             if (
-                t.isExportNamedDeclaration(statement) &&
-                t.isFunctionDeclaration(statement.declaration) &&
-                statement.declaration.id?.name === component.name
+                t.isExportDefaultDeclaration(statement) &&
+                (
+                    (t.isIdentifier(statement.declaration) &&
+                        statement.declaration.name === component.name) ||
+                    (t.isFunctionDeclaration(statement.declaration) &&
+                        statement.declaration.id?.name === component.name) ||
+                    component.name === 'Component'
+                )
+            ) {
+                return false
+            }
+
+            const declaration = t.isExportNamedDeclaration(statement)
+                ? statement.declaration
+                : statement
+            if (
+                t.isFunctionDeclaration(declaration) &&
+                declaration.id?.name === component.name
             ) {
                 return false
             }
 
             if (
-                t.isExportNamedDeclaration(statement) &&
-                t.isVariableDeclaration(statement.declaration) &&
-                statement.declaration.declarations.some(
+                t.isVariableDeclaration(declaration) &&
+                declaration.declarations.some(
                     (declaration) =>
                         t.isIdentifier(declaration.id) &&
                         declaration.id.name === component.name,
