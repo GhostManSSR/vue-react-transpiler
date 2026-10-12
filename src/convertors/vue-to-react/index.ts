@@ -1,7 +1,11 @@
 import { parse as parseSfc } from '@vue/compiler-sfc'
 import type { ConvertOptions, ConvertResult } from '../../types.js'
 import { generateReactCode } from './component.js'
-import { extractEmits, extractProps } from './props.js'
+import {
+    extractEmits,
+    extractProps,
+    extractPropsTypeName,
+} from './props.js'
 import { convertVueScript } from './script.js'
 
 function toPascalCase(value: string): string {
@@ -31,7 +35,10 @@ export function convertVueToReact(
         throw new Error('Vue SFC must contain a <template> block')
     }
 
+    const propsTypeName = extractPropsTypeName(scriptSource)
+    const inferredName = propsTypeName?.replace(/Props$/, '')
     const componentName = options.componentName ??
+        inferredName ??
         toPascalCase(parsed.descriptor.filename ?? 'Component.vue')
     const props = extractProps(scriptSource)
     const emitInfo = extractEmits(scriptSource)
@@ -41,7 +48,7 @@ export function convertVueToReact(
         props,
         emitInfo,
         templateSource,
-        script,
+        { ...script, propsTypeName },
     )
 
     return {

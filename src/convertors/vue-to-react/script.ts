@@ -248,6 +248,9 @@ function transformComposableDeclaration(
         }
         const setter = states.get(declarationName)?.setter ??
             getSetterName(declarationName, states)
+        const typeParameters = call.typeParameters
+            ? t.cloneNode(call.typeParameters, true)
+            : undefined
         states.set(declarationName, {
             name: declarationName,
             setter,
@@ -260,8 +263,14 @@ function transformComposableDeclaration(
                 initialValue && t.isExpression(initialValue)
                     ? initialValue
                     : t.identifier('undefined'),
+                typeParameters,
             )
-            : convertReactive(declarationName, setter, initialValue as t.Expression)
+            : convertReactive(
+                declarationName,
+                setter,
+                initialValue as t.Expression,
+                typeParameters,
+            )
     }
 
     if (name === 'computed') {
@@ -469,6 +478,17 @@ export function convertVueScript(
                 }
                 moduleStatements.push(t.importDeclaration(remaining, statement.source))
             }
+            continue
+        }
+        if (
+            t.isTSInterfaceDeclaration(statement) ||
+            t.isTSTypeAliasDeclaration(statement)
+        ) {
+            moduleStatements.push(
+                t.isExportNamedDeclaration(statement)
+                    ? statement
+                    : t.exportNamedDeclaration(statement),
+            )
             continue
         }
         if (t.isImportDeclaration(statement)) {
