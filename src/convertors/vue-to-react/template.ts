@@ -19,6 +19,153 @@ type JSXChildNode =
     | t.JSXElement
     | t.JSXFragment
 
+type TemplateElement = Extract<TemplateChildNode, { type: NodeTypes.ELEMENT }>
+
+function getConditionalDirective(
+    node: TemplateChildNode,
+): { name: 'if' | 'else-if' | 'else'; expression: string | null } | null {
+    if (node.type !== NodeTypes.ELEMENT) return null
+    const directive = node.props.find(
+        (prop) =>
+            prop.type === NodeTypes.DIRECTIVE &&
+            ['if', 'else-if', 'else'].includes(prop.name),
+    )
+    if (!directive || directive.type !== NodeTypes.DIRECTIVE) return null
+    return {
+        name: directive.name as 'if' | 'else-if' | 'else',
+        expression: directive.exp?.type === NodeTypes.SIMPLE_EXPRESSION
+            ? directive.exp.content
+            : null,
+    }
+}
+
+function withoutConditionalDirective(node: TemplateElement): TemplateElement {
+    return {
+        ...node,
+        props: node.props.filter(
+            (prop) =>
+                prop.type !== NodeTypes.DIRECTIVE ||
+                !['if', 'else-if', 'else'].includes(prop.name),
+        ),
+    } as TemplateElement
+}
+
+function transformConditionalBranch(
+    node: TemplateElement,
+    emitVariableName: string | null,
+    states: Map<string, ComposableState>,
+): JSXChildNode[] {
+    const element = withoutConditionalDirective(node)
+    if (element.tagType === ElementTypes.TEMPLATE) {
+        return transformTemplateChildren(
+            element.children,
+            emitVariableName,
+            states,
+        )
+    }
+    return [transformElement(element, emitVariableName, states)]
+}
+
+function toConditionalExpression(children: JSXChildNode[]): t.Expression {
+    if (
+        children.length === 1 &&
+        (t.isJSXElement(children[0]) || t.isJSXFragment(children[0]))
+    ) {
+        return children[0]
+    }
+    if (
+        children.length === 1 &&
+        t.isJSXExpressionContainer(children[0]) &&
+        t.isExpression(children[0].expression)
+    ) {
+        return children[0].expression
+    }
+    return t.jsxFragment(
+        t.jsxOpeningFragment(),
+        t.jsxClosingFragment(),
+        children,
+    )
+}
+
+function transformTemplateChildren(
+    children: TemplateChildNode[],
+    emitVariableName: string | null,
+    states: Map<string, ComposableState>,
+): JSXChildNode[] {
+    const result: JSXChildNode[] = []
+    for (let index = 0; index < children.length; index += 1) {
+        const child = children[index]
+        if (!child) continue
+        const conditional = getConditionalDirective(child)
+        if (!conditional || conditional.name !== 'if' || child.type !== NodeTypes.ELEMENT) {
+            if (conditional && conditional.name !== 'if') {
+                throw new Error(
+                    `Vue v-${conditional.name} directive must follow a v-if or v-else-if branch`,
+                )
+            }
+            const transformed = transformTemplateChild(child, emitVariableName, states)
+            if (transformed) result.push(transformed)
+            continue
+        }
+        if (!conditional.expression) {
+            throw new Error('Vue v-if directive requires an expression')
+        }
+
+        const branches: Array<{ test: string | null; node: TemplateElement }> = [
+            { test: conditional.expression, node: child },
+        ]
+        let nextIndex = index + 1
+        while (nextIndex < children.length) {
+            const next = children[nextIndex]
+            const nextConditional = next ? getConditionalDirective(next) : null
+            if (
+                !next ||
+                next.type !== NodeTypes.ELEMENT ||
+                !nextConditional ||
+                nextConditional.name === 'if'
+            ) {
+                break
+            }
+            if (
+                nextConditional.name === 'else-if' &&
+                !nextConditional.expression
+            ) {
+                throw new Error('Vue v-else-if directive requires an expression')
+            }
+            branches.push({
+                test: nextConditional.name === 'else' ? null : nextConditional.expression,
+                node: next,
+            })
+            nextIndex += 1
+            if (nextConditional.name === 'else') break
+        }
+        index = nextIndex - 1
+
+        let alternate: t.Expression = t.nullLiteral()
+        for (const branch of [...branches].reverse()) {
+            const rendered = transformConditionalBranch(
+                branch.node,
+                emitVariableName,
+                states,
+            )
+            const consequent = toConditionalExpression(rendered)
+            alternate = branch.test
+                ? t.conditionalExpression(
+                    transformVueExpression(
+                        parseExpression(branch.test),
+                        states,
+                        'VueTemplate',
+                    ),
+                    consequent,
+                    alternate,
+                )
+                : consequent
+        }
+        result.push(t.jsxExpressionContainer(alternate))
+    }
+    return result
+}
+
 export function eventNameToReactProp(
     eventName: string,
 ): string {
@@ -48,6 +195,24 @@ function getExpressionContent(
     expression: SimpleExpressionNode | undefined,
 ): string | null {
     return expression?.content ?? null
+}
+
+function toReactAttributeName(name: string): string {
+    const names: Record<string, string> = {
+        class: 'className',
+        for: 'htmlFor',
+        readonly: 'readOnly',
+        tabindex: 'tabIndex',
+        maxlength: 'maxLength',
+        colspan: 'colSpan',
+        rowspan: 'rowSpan',
+        autofocus: 'autoFocus',
+        autocomplete: 'autoComplete',
+        contenteditable: 'contentEditable',
+        spellcheck: 'spellCheck',
+    }
+
+    return names[name.toLowerCase()] ?? name
 }
 
 function isEmitCall(
@@ -95,7 +260,7 @@ function transformElement(
         if (prop.type === NodeTypes.ATTRIBUTE) {
             attributes.push(
                 t.jsxAttribute(
-                    t.jsxIdentifier(prop.name),
+                    t.jsxIdentifier(toReactAttributeName(prop.name)),
                     prop.value
                         ? t.stringLiteral(prop.value.content)
                         : null,
@@ -126,7 +291,7 @@ function transformElement(
 
             attributes.push(
                 t.jsxAttribute(
-                    t.jsxIdentifier(prop.arg.content),
+                    t.jsxIdentifier(toReactAttributeName(prop.arg.content)),
                     t.jsxExpressionContainer(value),
                 ),
             )
@@ -192,14 +357,11 @@ function transformElement(
         )
     }
 
-    const children = node.children
-        .map((child) =>
-            transformTemplateChild(child, emitVariableName, states),
-        )
-        .filter(
-            (child): child is JSXChildNode =>
-                child !== null,
-        )
+    const children = transformTemplateChildren(
+        node.children,
+        emitVariableName,
+        states,
+    )
 
     const selfClosing = children.length === 0
 
@@ -251,10 +413,23 @@ function transformTemplateChild(
         )
     }
 
-    if (
-        node.type === NodeTypes.ELEMENT &&
-        node.tagType === ElementTypes.ELEMENT
-    ) {
+    if (node.type === NodeTypes.ELEMENT) {
+        const conditional = getConditionalDirective(node)
+        if (conditional) {
+            return null
+        }
+        if (node.tagType === ElementTypes.TEMPLATE) {
+            const children = transformTemplateChildren(
+                node.children,
+                emitVariableName,
+                states,
+            )
+            return t.jsxFragment(
+                t.jsxOpeningFragment(),
+                t.jsxClosingFragment(),
+                children,
+            )
+        }
         return transformElement(node, emitVariableName, states)
     }
 
@@ -270,14 +445,11 @@ export function parseAndTransformTemplate(
 ): t.JSXElement {
     const templateAst: RootNode = baseParse(templateSource)
 
-    const children = templateAst.children
-        .map((child) =>
-            transformTemplateChild(child, emitVariableName, states),
-        )
-        .filter(
-            (child): child is JSXChildNode =>
-                child !== null,
-        )
+    const children = transformTemplateChildren(
+        templateAst.children,
+        emitVariableName,
+        states,
+    )
 
     if (
         children.length !== 1 ||
