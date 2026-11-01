@@ -339,6 +339,7 @@ function transformCallStatement(
             states,
             componentName,
             watchIndex,
+            diagnostics,
         )
     }
     if (name === 'watchEffect') {
@@ -380,7 +381,7 @@ function transformCallStatement(
             diagnostics.push({
                 componentName,
                 construct: name,
-                message: 'Scheduled after React effect cleanup with a microtask; unmount timing can differ.',
+                message: 'Mapped to a React effect cleanup; Vue and React unmount timing can differ.',
                 severity: 'warning',
             })
         }
