@@ -7,6 +7,82 @@ function fail(componentName: string, construct: string, message: string): never 
     throw new Error(`${componentName}: ${construct} - ${message}`)
 }
 
+function getGeneratedOptionalExpression(
+    call: t.CallExpression,
+): t.Expression | null {
+    if (
+        call.arguments.length !== 1 ||
+        t.isSpreadElement(call.arguments[0]) ||
+        (!t.isArrowFunctionExpression(call.callee) &&
+            !t.isFunctionExpression(call.callee)) ||
+        call.callee.params.length !== 1 ||
+        !t.isIdentifier(call.callee.params[0])
+    ) {
+        return null
+    }
+
+    const parameter = call.callee.params[0]
+    const body = call.callee.body
+    const result = t.isBlockStatement(body) &&
+        body.body.length === 1 &&
+        t.isReturnStatement(body.body[0])
+        ? body.body[0].argument
+        : t.isExpression(body)
+            ? body
+            : null
+    if (!result || !t.isConditionalExpression(result)) return null
+
+    const { test, consequent, alternate } = result
+    const isNullCheck = t.isBinaryExpression(test) &&
+        test.operator === '==' &&
+        ((t.isIdentifier(test.left, { name: parameter.name }) &&
+            t.isNullLiteral(test.right)) ||
+            (t.isNullLiteral(test.left) &&
+                t.isIdentifier(test.right, { name: parameter.name })))
+    if (
+        !isNullCheck ||
+        !t.isIdentifier(consequent, { name: 'undefined' })
+    ) {
+        return null
+    }
+
+    const argument = call.arguments[0] as t.Expression
+    if (
+        t.isMemberExpression(alternate) &&
+        t.isIdentifier(alternate.object, { name: parameter.name }) &&
+        t.isExpression(alternate.property)
+    ) {
+        return t.optionalMemberExpression(
+            argument,
+            alternate.property,
+            alternate.computed,
+            true,
+        )
+    }
+    if (
+        t.isCallExpression(alternate) &&
+        t.isIdentifier(alternate.callee, { name: parameter.name })
+    ) {
+        return t.optionalCallExpression(
+            argument,
+            alternate.arguments,
+            true,
+        )
+    }
+    return null
+}
+
+function restoreGeneratedOptionalChaining(file: t.File): void {
+    traverse(file, {
+        CallExpression: {
+            exit(path: NodePath<t.CallExpression>) {
+                const optionalExpression = getGeneratedOptionalExpression(path.node)
+                if (optionalExpression) path.replaceWith(optionalExpression)
+            },
+        },
+    })
+}
+
 function applyReactiveTransforms(
     file: t.File,
     states: Map<string, ComposableState>,
@@ -193,6 +269,19 @@ function applyReactiveTransforms(
             )
             path.skip()
         },
+        OptionalMemberExpression(path: NodePath<t.OptionalMemberExpression>) {
+            const { object, property, computed } = path.node
+            if (
+                t.isIdentifier(object) &&
+                ['ref', 'computed'].includes(states.get(object.name)?.kind ?? '') &&
+                !computed &&
+                t.isIdentifier(property, { name: 'value' })
+            ) {
+                // ref?.value  →  ref  (ref всегда существует)
+                path.replaceWith(t.identifier(object.name))
+                path.skip()
+            }
+        },
         MemberExpression(path: NodePath<t.MemberExpression>) {
             const { object, property, computed } = path.node
             if (
@@ -214,7 +303,10 @@ export function transformVueExpression(
     componentName: string,
 ): t.Expression {
     const file = t.file(t.program([t.expressionStatement(t.cloneNode(node, true))]))
-    applyReactiveTransforms(file, states, componentName)
+    if (states.size > 0) {
+        applyReactiveTransforms(file, states, componentName)
+    }
+    restoreGeneratedOptionalChaining(file)
     return (file.program.body[0] as t.ExpressionStatement).expression
 }
 
@@ -224,7 +316,10 @@ export function transformVueStatement(
     componentName: string,
 ): t.Statement {
     const file = t.file(t.program([t.cloneNode(node, true)]))
-    applyReactiveTransforms(file, states, componentName)
+    if (states.size > 0) {
+        applyReactiveTransforms(file, states, componentName)
+    }
+    restoreGeneratedOptionalChaining(file)
     return file.program.body[0] as t.Statement
 }
 
@@ -232,6 +327,10 @@ export function collectDependencies(
     node: t.Node,
     states: Map<string, ComposableState>,
 ): string[] {
+    if (states.size === 0) {
+        return []
+    }
+
     const dependencies = new Set<string>()
     const file = t.file(
         t.program([
