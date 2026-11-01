@@ -65,14 +65,14 @@ export function transformHookCall(
         )
     }
 
-    const callbackBody = t.isBlockStatement(callback.body)
+    const effectStatements = t.isBlockStatement(callback.body)
         ? [...callback.body.body]
         : [t.expressionStatement(callback.body as t.Expression)]
     let cleanup: t.Expression | null = null
-    const returnStatements = callbackBody.filter(
+    const returnStatements = effectStatements.filter(
         (node): node is t.ReturnStatement => t.isReturnStatement(node),
     )
-    const lastStatement = callbackBody.at(-1)
+    const lastStatement = effectStatements.at(-1)
     if (
         returnStatements.length > 0 &&
         (returnStatements.length !== 1 || returnStatements[0] !== lastStatement)
@@ -104,25 +104,28 @@ export function transformHookCall(
             )
         }
         cleanup = cleanupNode
-        callbackBody.pop()
+        effectStatements.pop()
     }
 
-    const body = callbackBody
+    const body = effectStatements
         .map((node) =>
             printNode(transformNode(node, states, 'script', componentName)),
         )
         .join('\n')
-    const cleanupCode = cleanup
-        ? `\nreturn ${printNode(
-            transformExpression(cleanup, states, 'script', componentName),
-        )};`
-        : ''
     const runnerName = `__runEffect${effectIndex}`
-    const lines = [
-        `const ${runnerName} = () => {${body ? `\n${body}\n` : ''}${cleanupCode}\n};`,
-    ]
+    const lines: string[] = []
 
     if (!dependencies) {
+        const cleanupCode = cleanup
+            ? `return ${printNode(
+                transformExpression(cleanup, states, 'script', componentName),
+            )};`
+            : ''
+        const runnerContents = [body, cleanupCode]
+            .filter(Boolean)
+            .map((code) => code.split('\n').map((line) => `  ${line}`).join('\n'))
+            .join('\n')
+        lines.push(`const ${runnerName} = () => {\n${runnerContents}\n};`)
         lines.push(
             `watchEffect((onCleanup) => { const cleanup = ${runnerName}(); if (cleanup) onCleanup(cleanup); });`,
         )
@@ -139,11 +142,29 @@ export function transformHookCall(
         }
     }
     if (dependencies.elements.length === 0) {
+        const cleanupCode = cleanup
+            ? `\nreturn ${printNode(
+                transformExpression(cleanup, states, 'script', componentName),
+            )};`
+            : ''
+        const runnerContents = [body, cleanupCode]
+            .filter(Boolean)
+            .map((code) => code.split('\n').map((line) => `  ${line}`).join('\n'))
+            .join('\n')
+        lines.push(`const ${runnerName} = () => {\n${runnerContents}\n};`)
+        if (!cleanup) {
+            lines.push(`onMounted(${runnerName});`)
+            return {
+                lines,
+                imports: ['onMounted'],
+                diagnostics: [],
+            }
+        }
         const cleanupName = `__cleanupEffect${effectIndex}`
         lines.push(
             `let ${cleanupName}: (() => void) | undefined;`,
-            `onMounted(() => { ${cleanupName} = ${runnerName}(); });`,
-            `onUnmounted(() => { ${cleanupName}?.(); });`,
+            `onMounted(() => {\n  ${cleanupName} = ${runnerName}();\n});`,
+            `onUnmounted(() => ${cleanupName}?.());`,
         )
         return {
             lines,
@@ -168,15 +189,24 @@ export function transformHookCall(
             ),
         )
     })
+    const cleanupRegistration = cleanup
+        ? `onCleanup(${printNode(
+            transformExpression(cleanup, states, 'script', componentName),
+        )});`
+        : ''
+    const callbackBody = [body, cleanupRegistration]
+        .filter(Boolean)
+        .map((code) => code.split('\n').map((line) => `      ${line}`).join('\n'))
+        .join('\n')
+    const callbackArguments = cleanup
+        ? '(_value, _oldValue, onCleanup)'
+        : '()'
     lines.push(
-        `let __cleanupEffect${effectIndex}: (() => void) | undefined;`,
-        `onMounted(() => { __cleanupEffect${effectIndex} = ${runnerName}(); });`,
-        `watch(() => [${dependencyValues.join(', ')}], () => { __cleanupEffect${effectIndex}?.(); __cleanupEffect${effectIndex} = ${runnerName}(); }, { flush: 'post' });`,
-        `onUnmounted(() => { __cleanupEffect${effectIndex}?.(); });`,
+        `onMounted(() => {\n  watch(\n    () => [${dependencyValues.join(', ')}],\n    ${callbackArguments} => {\n${callbackBody}\n    },\n    { immediate: true, flush: 'post' },\n  );\n});`,
     )
     return {
         lines,
-        imports: ['watch', 'onMounted', 'onUnmounted'],
+        imports: ['watch', 'onMounted'],
         diagnostics: [{
             componentName,
             construct: 'useEffect with dependencies',
