@@ -52,3 +52,24 @@ export function getStateBinding(
     }
     return { name: value.name, setter: setter.name }
 }
+
+export function getRefBinding(
+    declaration: t.VariableDeclarator,
+    componentName: string,
+): StateBinding | null {
+    if (!isHookCall(declaration.init, 'useRef')) return null
+    if (
+        !t.isIdentifier(declaration.id) ||
+        declaration.init.arguments.length > 1 ||
+        (declaration.init.arguments[0] &&
+            (!t.isExpression(declaration.init.arguments[0]) ||
+                t.isSpreadElement(declaration.init.arguments[0])))
+    ) {
+        unsupported(
+            componentName,
+            'useRef',
+            'Expected `const refName = useRef(initialValue)` with one optional initializer',
+        )
+    }
+    return { name: declaration.id.name, setter: '' }
+}
