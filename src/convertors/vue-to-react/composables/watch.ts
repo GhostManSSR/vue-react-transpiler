@@ -234,6 +234,12 @@ export function convertWatch(
     states: Map<string, ComposableState>,
     componentName: string,
     watchIndex: number,
+    diagnostics: Array<{
+        componentName: string
+        construct: string
+        message: string
+        severity: 'warning' | 'error'
+    }>,
 ): t.Statement[] {
     const [source, callback, options] = call.arguments
 
@@ -263,10 +269,39 @@ export function convertWatch(
         )
     }
 
+    const callbackParameters = new Set(
+        callback.params.flatMap((parameter) =>
+            t.isIdentifier(parameter) ? [parameter.name] : [],
+        ),
+    )
+    let usesCallbackParameters = false
+    traverse(
+        t.file(t.program([t.expressionStatement(t.cloneNode(callback, true))])),
+        {
+            ReferencedIdentifier(path: NodePath<t.Identifier | t.JSXIdentifier>) {
+                if (t.isIdentifier(path.node) && callbackParameters.has(path.node.name)) {
+                    usesCallbackParameters = true
+                }
+            },
+        },
+    )
+    if (usesCallbackParameters) {
+        throw new Error(
+            `${componentName}: watch callback - React effects cannot preserve Vue new/old callback values`,
+        )
+    }
+
     const watchOptions = parseWatchOptions(
         options,
         componentName,
     )
+    diagnostics.push({
+        componentName,
+        construct: 'watch',
+        message:
+            'Translated to a React effect; flush timing, deep observation, and Vue callback scheduling can differ.',
+        severity: 'warning',
+    })
 
     /*
      * Vue:
