@@ -1,5 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
-import { basename, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { basename, dirname, resolve } from 'node:path'
+import { parse } from '@babel/parser'
 import {
     convertReactToVue,
     ReactToVueConversionError,
@@ -31,6 +33,44 @@ function getOptionValue(
     }
 
     return args[index + 1]
+}
+
+async function loadCustomHookSources(
+    inputPath: string,
+    source: string,
+): Promise<string[]> {
+    const ast = parse(source, {
+        sourceType: 'module',
+        plugins: ['typescript', 'jsx'],
+    })
+    const sources: string[] = []
+    const loadedPaths = new Set<string>()
+    const extensions = ['.ts', '.tsx', '.js', '.jsx']
+
+    for (const statement of ast.program.body) {
+        if (!statement.type || statement.type !== 'ImportDeclaration') continue
+        if (!statement.source.value.startsWith('.')) continue
+        const importsCustomHook = statement.specifiers.some(
+            (specifier) =>
+                specifier.type === 'ImportSpecifier' &&
+                specifier.imported.type === 'Identifier' &&
+                /^use[A-Z]/.test(specifier.imported.name),
+        )
+        if (!importsCustomHook) continue
+
+        const basePath = resolve(dirname(inputPath), statement.source.value)
+        const candidates = [
+            basePath,
+            ...extensions.map((extension) => `${basePath}${extension}`),
+            ...extensions.map((extension) => resolve(basePath, `index${extension}`)),
+        ]
+        const hookPath = candidates.find(existsSync)
+        if (!hookPath || loadedPaths.has(hookPath)) continue
+        loadedPaths.add(hookPath)
+        sources.push(await readFile(hookPath, 'utf8'))
+    }
+
+    return sources
 }
 
 async function main(): Promise<void> {
@@ -74,7 +114,10 @@ async function main(): Promise<void> {
     const source = await readFile(inputPath, 'utf8')
 
     const result = isReactInput
-        ? convertReactToVue(source, { componentName })
+        ? convertReactToVue(source, {
+            componentName,
+            customHookSources: await loadCustomHookSources(inputPath, source),
+        })
         : convertVueToReact(source, { componentName })
 
     await writeFile(outputPath, `${result.code}\n`, 'utf8')

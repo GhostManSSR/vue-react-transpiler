@@ -50,7 +50,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "playground:convert": "npm run build && node dist/cli.cjs playground/vue/src/UserProfile.vue playground/react/src/generated/UserProfile.tsx --name UserProfile && node dist/cli.cjs playground/react/src/Profile.tsx playground/vue/src/generated/Profile.vue --name Profile",
+    "playground:convert": "npm run build && node dist/cli.cjs playground/vue/src/features/auth/ui/AuthDialog.vue playground/react/src/features/auth/ui/AuthDialog.tsx --name AuthDialog && node dist/cli.cjs playground/react/src/features/auth/ui/LoginDialog.tsx playground/vue/src/features/auth/ui/LoginDialog.vue --name LoginDialog",
     "playground:build": "npm run build --workspace @vue-react-transpiler/react-playground && npm run build --workspace @vue-react-transpiler/vue-playground",
     "playground:test": "npm run playground:convert && npm run typecheck --workspace @vue-react-transpiler/react-playground && npm run typecheck --workspace @vue-react-transpiler/vue-playground && npm run playground:build",
     "prepack": "npm run typecheck && npm test && npm run build",
