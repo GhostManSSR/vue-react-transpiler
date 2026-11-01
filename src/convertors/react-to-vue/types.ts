@@ -9,6 +9,7 @@ export interface ReactToVueDiagnostic {
 
 export interface ReactToVueOptions {
     componentName?: string
+    customHookSources?: string[]
 }
 
 export interface ReactToVueResult {
