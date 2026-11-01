@@ -52,6 +52,236 @@ function createPropsInterface(
     )
 }
 
+function getUseEffectCall(statement: t.Statement): t.CallExpression | null {
+    if (!t.isExpressionStatement(statement) || !t.isCallExpression(statement.expression)) {
+        return null
+    }
+    const call = statement.expression
+    return t.isMemberExpression(call.callee) &&
+        t.isIdentifier(call.callee.object, { name: 'React' }) &&
+        t.isIdentifier(call.callee.property, { name: 'useEffect' })
+        ? call
+        : null
+}
+
+function getEffectCallback(
+    call: t.CallExpression,
+): t.ArrowFunctionExpression | null {
+    const callback = call.arguments[0]
+    return callback && !t.isSpreadElement(callback) &&
+        t.isArrowFunctionExpression(callback)
+        ? callback
+        : null
+}
+
+function hasCleanupAssignment(
+    node: t.Node,
+    cleanupName: string,
+    runnerName: string,
+): boolean {
+    let found = false
+    t.traverseFast(node, (candidate) => {
+        if (
+            t.isAssignmentExpression(candidate) &&
+            t.isIdentifier(candidate.left, { name: cleanupName }) &&
+            t.isCallExpression(candidate.right) &&
+            t.isIdentifier(candidate.right.callee, { name: runnerName }) &&
+            candidate.right.arguments.length === 0
+        ) {
+            found = true
+        }
+    })
+    return found
+}
+
+function hasIdentifier(node: t.Node, name: string): boolean {
+    let found = false
+    t.traverseFast(node, (candidate) => {
+        if (t.isIdentifier(candidate, { name })) found = true
+    })
+    return found
+}
+
+function isCleanupInvocation(
+    statement: t.Statement | undefined,
+    cleanupName: string,
+): boolean {
+    if (!statement) {
+        return false
+    }
+    if (
+        t.isExpressionStatement(statement) &&
+        (t.isCallExpression(statement.expression) ||
+            t.isOptionalCallExpression(statement.expression))
+    ) {
+        return t.isIdentifier(statement.expression.callee, { name: cleanupName })
+    }
+    if (
+        t.isIfStatement(statement) &&
+        t.isIdentifier(statement.test, { name: cleanupName }) &&
+        t.isExpressionStatement(statement.consequent)
+    ) {
+        const call = statement.consequent.expression
+        return (t.isCallExpression(call) || t.isOptionalCallExpression(call)) &&
+            t.isIdentifier(call.callee, { name: cleanupName })
+    }
+    return false
+}
+
+function isCleanupAssignment(
+    statement: t.Statement | undefined,
+    cleanupName: string,
+): boolean {
+    return Boolean(
+        statement &&
+        t.isExpressionStatement(statement) &&
+        t.isAssignmentExpression(statement.expression) &&
+        t.isIdentifier(statement.expression.left, { name: cleanupName }),
+    )
+}
+
+function optimizeGeneratedEffectGroups(
+    statements: t.Statement[],
+): t.Statement[] {
+    const consumed = new Set<number>()
+    const replacements = new Map<number, t.Statement>()
+
+    statements.forEach((runnerStatement, runnerIndex) => {
+        if (!t.isVariableDeclaration(runnerStatement)) return
+        for (const runnerDeclaration of runnerStatement.declarations) {
+            if (
+                !t.isIdentifier(runnerDeclaration.id) ||
+                !/^__runEffect\d+$/.test(runnerDeclaration.id.name) ||
+                !runnerDeclaration.init ||
+                !t.isArrowFunctionExpression(runnerDeclaration.init) ||
+                !t.isBlockStatement(runnerDeclaration.init.body)
+            ) {
+                continue
+            }
+
+            const suffix = runnerDeclaration.id.name.slice('__runEffect'.length)
+            const cleanupName = `__cleanupEffect${suffix}`
+            const readyName = `__watchReady${suffix}`
+            const runnerName = runnerDeclaration.id.name
+            const runnerBody = runnerDeclaration.init.body.body
+            const cleanupReturn = runnerBody.at(-1)
+            if (!cleanupReturn || !t.isReturnStatement(cleanupReturn) ||
+                !cleanupReturn.argument ||
+                (!t.isArrowFunctionExpression(cleanupReturn.argument) &&
+                    !t.isFunctionExpression(cleanupReturn.argument))) {
+                continue
+            }
+
+            const cleanupIndex = statements.findIndex((statement) =>
+                t.isVariableDeclaration(statement) &&
+                statement.declarations.some(
+                    (declaration) =>
+                        t.isIdentifier(declaration.id, { name: cleanupName }),
+                ),
+            )
+            const readyIndex = statements.findIndex((statement) =>
+                t.isVariableDeclaration(statement) &&
+                statement.declarations.some(
+                    (declaration) =>
+                        t.isIdentifier(declaration.id, { name: readyName }),
+                ),
+            )
+            if (cleanupIndex < 0 || readyIndex < 0) continue
+
+            const mountIndex = statements.findIndex((statement) => {
+                const call = getUseEffectCall(statement)
+                const callback = call && getEffectCallback(call)
+                return Boolean(
+                    call &&
+                    callback &&
+                    t.isArrayExpression(call.arguments[1]) &&
+                    call.arguments[1].elements.length === 0 &&
+                    t.isBlockStatement(callback.body) &&
+                    callback.body.body.length === 1 &&
+                    hasCleanupAssignment(callback.body, cleanupName, runnerName),
+                )
+            })
+            const watchIndex = statements.findIndex((statement) => {
+                const call = getUseEffectCall(statement)
+                const callback = call && getEffectCallback(call)
+                return Boolean(
+                    call &&
+                    callback &&
+                    t.isArrayExpression(call.arguments[1]) &&
+                    call.arguments[1].elements.length > 0 &&
+                    t.isBlockStatement(callback.body) &&
+                    hasCleanupAssignment(callback.body, cleanupName, runnerName) &&
+                    callback.body.body.length === 3 &&
+                    t.isIfStatement(callback.body.body[0]) &&
+                    hasIdentifier(callback.body.body[0], readyName) &&
+                    isCleanupInvocation(callback.body.body[1], cleanupName) &&
+                    isCleanupAssignment(callback.body.body[2], cleanupName),
+                )
+            })
+            const unmountIndex = statements.findIndex((statement) => {
+                const call = getUseEffectCall(statement)
+                const callback = call && getEffectCallback(call)
+                return Boolean(
+                    call &&
+                    callback &&
+                    t.isArrayExpression(call.arguments[1]) &&
+                    call.arguments[1].elements.length === 0 &&
+                    t.isCallExpression(callback.body) &&
+                    t.isIdentifier(callback.body.callee, { name: 'queueMicrotask' }) &&
+                    callback.body.arguments.length === 1 &&
+                    t.isArrowFunctionExpression(callback.body.arguments[0]) &&
+                    t.isBlockStatement(callback.body.arguments[0].body) &&
+                    callback.body.arguments[0].body.body.length === 1 &&
+                    isCleanupInvocation(
+                        callback.body.arguments[0].body.body[0],
+                        cleanupName,
+                    ),
+                )
+            })
+            if (
+                mountIndex < 0 ||
+                watchIndex < 0 ||
+                unmountIndex < 0 ||
+                new Set([runnerIndex, cleanupIndex, readyIndex, mountIndex, watchIndex, unmountIndex]).size !== 6
+            ) {
+                continue
+            }
+
+            const watchCall = getUseEffectCall(statements[watchIndex]!)
+            if (!watchCall || !t.isArrayExpression(watchCall.arguments[1])) continue
+            const effectBody = t.blockStatement([
+                ...runnerBody.slice(0, -1).map((statement) => t.cloneNode(statement, true)),
+                t.returnStatement(t.cloneNode(cleanupReturn.argument, true)),
+            ])
+            const replacement = t.expressionStatement(
+                t.callExpression(
+                    t.memberExpression(t.identifier('React'), t.identifier('useEffect')),
+                    [
+                        t.arrowFunctionExpression([], effectBody),
+                        t.cloneNode(watchCall.arguments[1], true),
+                    ],
+                ),
+            )
+            replacements.set(Math.min(
+                runnerIndex,
+                cleanupIndex,
+                readyIndex,
+                mountIndex,
+                watchIndex,
+                unmountIndex,
+            ), replacement)
+            for (const index of [runnerIndex, cleanupIndex, readyIndex, mountIndex, watchIndex, unmountIndex]) {
+                consumed.add(index)
+            }
+        }
+    })
+
+    return statements.flatMap((statement, index) => {
+        if (replacements.has(index)) return [replacements.get(index)!]
+        return consumed.has(index) ? [] : [statement]
+    })
+}
+
 function createComponent(
     componentName: string,
     props: PropInfo[],
@@ -84,7 +314,7 @@ function createComponent(
         t.identifier(componentName),
         [propsParameter],
         t.blockStatement([
-            ...scriptStatements,
+            ...optimizeGeneratedEffectGroups(scriptStatements),
             t.returnStatement(template),
         ]),
     )
