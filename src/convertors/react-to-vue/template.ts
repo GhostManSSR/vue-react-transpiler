@@ -45,6 +45,22 @@ export function eventName(name: string): string | null {
     return nativeName.toLowerCase()
 }
 
+function toVueAttributeName(name: string): string {
+    const names: Record<string, string> = {
+        readOnly: 'readonly',
+        tabIndex: 'tabindex',
+        maxLength: 'maxlength',
+        colSpan: 'colspan',
+        rowSpan: 'rowspan',
+        autoFocus: 'autofocus',
+        autoComplete: 'autocomplete',
+        contentEditable: 'contenteditable',
+        spellCheck: 'spellcheck',
+    }
+
+    return names[name] ?? name
+}
+
 function transformAttribute(
     attribute: t.JSXAttribute | t.JSXSpreadAttribute,
     states: Map<string, StateBinding>,
@@ -63,6 +79,14 @@ function transformAttribute(
         throw new Error('Namespaced JSX attributes are not supported')
     }
     const originalName = attribute.name.name
+    if (
+        originalName === 'ref' &&
+        t.isJSXExpressionContainer(attribute.value) &&
+        t.isIdentifier(attribute.value.expression) &&
+        states.get(attribute.value.expression.name)?.setter === ''
+    ) {
+        return `ref="${escapeAttribute(attribute.value.expression.name)}"`
+    }
     const listener = eventName(originalName)
     const name = listener
         ? `@${listener}`
@@ -70,7 +94,7 @@ function transformAttribute(
             ? 'class'
             : originalName === 'htmlFor'
                 ? 'for'
-                : originalName
+                : toVueAttributeName(originalName)
     if (attribute.value === null) return name
     if (t.isStringLiteral(attribute.value)) {
         return `${name}="${escapeAttribute(attribute.value.value)}"`
@@ -94,23 +118,89 @@ function transformChild(
     child: t.JSXElement['children'][number],
     states: Map<string, StateBinding>,
     componentName: string,
+    depth: number,
 ): string {
     if (t.isJSXText(child)) {
         return escapeText(normalizeText(child.value))
     }
+
     if (t.isJSXExpressionContainer(child)) {
         if (t.isJSXEmptyExpression(child.expression)) return ''
-        const expression = transformExpression(
-            child.expression,
+
+        const expression = child.expression
+
+        if (
+            t.isLogicalExpression(expression) &&
+            expression.operator === '&&' &&
+            t.isJSXElement(expression.right)
+        ) {
+            const condition = printNode(
+                transformExpression(
+                    expression.left,
+                    states,
+                    'template',
+                    componentName,
+                ),
+            )
+
+            const element = transformElement(
+                expression.right,
+                states,
+                componentName,
+                depth + 1,
+            )
+
+            return `<template v-if="${escapeAttribute(condition)}">\n${'  '.repeat(depth + 1)}${element}\n${'  '.repeat(depth)}</template>`
+        }
+
+        if (
+            t.isConditionalExpression(expression) &&
+            t.isJSXElement(expression.consequent) &&
+            t.isJSXElement(expression.alternate)
+        ) {
+            const condition = printNode(
+                transformExpression(
+                    expression.test,
+                    states,
+                    'template',
+                    componentName,
+                ),
+            )
+            const consequent = transformElement(
+                expression.consequent,
+                states,
+                componentName,
+                depth + 1,
+            )
+            const alternate = transformElement(
+                expression.alternate,
+                states,
+                componentName,
+                depth + 1,
+            )
+            const indent = '  '.repeat(depth)
+            const childIndent = '  '.repeat(depth + 1)
+            return `<template v-if="${escapeAttribute(condition)}">\n${childIndent}${consequent}\n${indent}</template>\n${indent}<template v-else>\n${childIndent}${alternate}\n${indent}</template>`
+        }
+
+        if (t.isJSXElement(expression)) {
+            return transformElement(expression, states, componentName, depth)
+        }
+
+        const transformed = transformExpression(
+            expression,
             states,
             'template',
             componentName,
         )
-        return `{{ ${printNode(expression)} }}`
+
+        return `{{ ${printNode(transformed)} }}`
     }
+
     if (t.isJSXElement(child)) {
-        return transformElement(child, states, componentName)
+        return transformElement(child, states, componentName, depth)
     }
+
     throw new Error('JSX fragments and spread children are not supported')
 }
 
@@ -118,6 +208,7 @@ export function transformElement(
     element: t.JSXElement,
     states: Map<string, StateBinding>,
     componentName: string,
+    depth = 0,
 ): string {
     const tag = getTagName(element.openingElement.name)
     const attributes = element.openingElement.attributes
@@ -125,8 +216,24 @@ export function transformElement(
         .filter(Boolean)
     const opening = `<${tag}${attributes.length ? ` ${attributes.join(' ')}` : ''}`
     const children = element.children
-        .map((child) => transformChild(child, states, componentName))
-        .join('')
-    if (element.openingElement.selfClosing && !children) return `${opening} />`
-    return `${opening}>${children}</${tag}>`
+        .map((child) => transformChild(child, states, componentName, depth + 1))
+        .filter(Boolean)
+    const hasElementChildren = element.children.some(
+        (child) =>
+            t.isJSXElement(child) ||
+            (t.isJSXExpressionContainer(child) &&
+                (t.isJSXElement(child.expression) ||
+                    (t.isLogicalExpression(child.expression) &&
+                        t.isJSXElement(child.expression.right)) ||
+                    (t.isConditionalExpression(child.expression) &&
+                        t.isJSXElement(child.expression.consequent) &&
+                        t.isJSXElement(child.expression.alternate)))),
+    )
+    const formattedChildren = hasElementChildren
+        ? `\n${children
+            .map((child) => `${'  '.repeat(depth + 1)}${child}`)
+            .join('\n')}\n${'  '.repeat(depth)}`
+        : children.join('')
+    if (element.openingElement.selfClosing && children.length === 0) return `${opening} />`
+    return `${opening}>${formattedChildren}</${tag}>`
 }
