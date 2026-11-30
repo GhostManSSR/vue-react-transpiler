@@ -153,9 +153,61 @@ function makeEffectCallback(
     componentName: string,
     readyName: string,
     immediate: boolean,
+    cleanupParameter: string | null,
 ): t.ArrowFunctionExpression {
+    const callbackClone = t.cloneNode(callback, true)
+    let cleanup: t.Expression | null = null
+    if (cleanupParameter && t.isBlockStatement(callbackClone.body)) {
+        const lastStatement = callbackClone.body.body.at(-1)
+        if (
+            lastStatement &&
+            t.isExpressionStatement(lastStatement) &&
+            t.isCallExpression(lastStatement.expression) &&
+            t.isIdentifier(lastStatement.expression.callee, { name: cleanupParameter })
+        ) {
+            const cleanupCall = lastStatement.expression
+            const cleanupArgument = cleanupCall.arguments[0]
+            if (
+                cleanupCall.arguments.length !== 1 ||
+                !cleanupArgument ||
+                t.isSpreadElement(cleanupArgument) ||
+                (!t.isArrowFunctionExpression(cleanupArgument) &&
+                    !t.isFunctionExpression(cleanupArgument)) ||
+                cleanupArgument.async
+            ) {
+                throw new Error(
+                    `${componentName}: watch onCleanup - expected one synchronous cleanup function as the final callback statement`,
+                )
+            }
+            cleanup = cleanupArgument
+            callbackClone.body.body.pop()
+        }
+
+        let invalidCleanupReference = false
+        let cleanupCallCount = 0
+        traverse(
+            t.file(t.program([t.expressionStatement(t.cloneNode(callbackClone, true))])),
+            {
+                ReferencedIdentifier(path: NodePath<t.Identifier | t.JSXIdentifier>) {
+                    if (!t.isIdentifier(path.node, { name: cleanupParameter })) return
+                    const parent = path.parentPath
+                    if (!parent.isCallExpression() || parent.node.callee !== path.node) {
+                        invalidCleanupReference = true
+                    } else {
+                        cleanupCallCount += 1
+                    }
+                },
+            },
+        )
+        if (invalidCleanupReference || cleanupCallCount > 0) {
+            throw new Error(
+                `${componentName}: watch onCleanup - cleanup registration must be the final callback statement`,
+            )
+        }
+    }
+
     const transformedCallback = transformVueExpression(
-        callback,
+        callbackClone,
         states,
         componentName,
     )
@@ -206,22 +258,16 @@ function makeEffectCallback(
                 ]),
             ),
         )
-    } else {
-        statements.push(
-            t.expressionStatement(
-                t.assignmentExpression(
-                    '=',
-                    t.memberExpression(
-                        t.identifier(readyName),
-                        t.identifier('current'),
-                    ),
-                    t.booleanLiteral(true),
-                ),
-            ),
-        )
     }
 
     statements.push(...callbackBody)
+    if (cleanup) {
+        statements.push(
+            t.returnStatement(
+                transformVueExpression(cleanup, states, componentName),
+            ),
+        )
+    }
 
     return t.arrowFunctionExpression(
         [],
@@ -274,13 +320,26 @@ export function convertWatch(
             t.isIdentifier(parameter) ? [parameter.name] : [],
         ),
     )
+    if (
+        callback.params.length > 3 ||
+        (callback.params.length === 3 && !t.isIdentifier(callback.params[2]))
+    ) {
+        throw new Error(
+            `${componentName}: watch callback - expected at most newValue, oldValue, and onCleanup parameters`,
+        )
+    }
+    const cleanupParameter = callback.params[2] && t.isIdentifier(callback.params[2])
+        ? callback.params[2].name
+        : null
     let usesCallbackParameters = false
     traverse(
         t.file(t.program([t.expressionStatement(t.cloneNode(callback, true))])),
         {
             ReferencedIdentifier(path: NodePath<t.Identifier | t.JSXIdentifier>) {
                 if (t.isIdentifier(path.node) && callbackParameters.has(path.node.name)) {
-                    usesCallbackParameters = true
+                    if (path.node.name !== cleanupParameter) {
+                        usesCallbackParameters = true
+                    }
                 }
             },
         },
@@ -379,21 +438,23 @@ export function convertWatch(
      * первый вызов разрешаем.
      */
 
-    const readyDeclaration = t.variableDeclaration(
-        'const',
-        [
-            t.variableDeclarator(
-                t.identifier(ready),
-                t.callExpression(
-                    t.memberExpression(
-                        t.identifier('React'),
-                        t.identifier('useRef'),
+    const readyDeclaration = watchOptions.immediate
+        ? null
+        : t.variableDeclaration(
+            'const',
+            [
+                t.variableDeclarator(
+                    t.identifier(ready),
+                    t.callExpression(
+                        t.memberExpression(
+                            t.identifier('React'),
+                            t.identifier('useRef'),
+                        ),
+                        [t.booleanLiteral(false)],
                     ),
-                    [t.booleanLiteral(false)],
                 ),
-            ),
-        ],
-    )
+            ],
+        )
 
     const effectCallback = makeEffectCallback(
         callback,
@@ -401,6 +462,7 @@ export function convertWatch(
         componentName,
         ready,
         watchOptions.immediate,
+        cleanupParameter,
     )
 
     /*
@@ -432,8 +494,5 @@ export function convertWatch(
         ),
     )
 
-    return [
-        readyDeclaration,
-        effect,
-    ]
+    return readyDeclaration ? [readyDeclaration, effect] : [effect]
 }
