@@ -13,6 +13,7 @@ export interface EmitInfo {
 
 export interface ConvertOptions {
     componentName?: string
+    customComposableSources?: string[]
 }
 
 export interface ConvertResult {
