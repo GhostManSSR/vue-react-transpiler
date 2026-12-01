@@ -137,6 +137,7 @@ onUnmounted(() => { __cleanupEffect0?.(); });
         expect(result.code).toContain('user?.name')
         expect(result.code).not.toContain('_fn =>')
         expect(result.code).not.toContain('_opt =>')
+        expect(result.code).toContain('return (\n    <section>\n      <p>')
         expect(result.code).not.toContain('__runEffect0')
         expect(result.code).not.toContain('__cleanupEffect0')
         expect(result.code).not.toContain('__watchReady0')
@@ -360,7 +361,7 @@ onUnmounted(() => { __cleanupEffect0?.(); });
         `)
 
         expect(immediateWatchResult.code).toContain('React.useEffect')
-        expect(immediateWatchResult.code).toContain('React.useRef(false)')
+        expect(immediateWatchResult.code).not.toContain('React.useRef(false)')
 
         expect(() => convertVueToReact(`
             <script setup>
