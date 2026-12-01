@@ -42,7 +42,12 @@ export function convertVueToReact(
         toPascalCase(parsed.descriptor.filename ?? 'Component.vue')
     const props = extractProps(scriptSource)
     const emitInfo = extractEmits(scriptSource)
-    const script = convertVueScript(scriptSource, componentName, emitInfo)
+    const script = convertVueScript(
+        scriptSource,
+        componentName,
+        emitInfo,
+        options.customComposableSources ?? [],
+    )
     const code = generateReactCode(
         componentName,
         props,
