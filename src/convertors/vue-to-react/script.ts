@@ -85,6 +85,89 @@ function getDeclaratorName(
     return declaration.id.name
 }
 
+function getLocalComposableFunction(
+    declaration: t.VariableDeclarator | undefined,
+): { name: string; fn: t.ArrowFunctionExpression | t.FunctionExpression } | null {
+    if (
+        !declaration ||
+        !t.isIdentifier(declaration.id) ||
+        !/^use[A-Z]/.test(declaration.id.name) ||
+        (!t.isArrowFunctionExpression(declaration.init) &&
+            !t.isFunctionExpression(declaration.init))
+    ) {
+        return null
+    }
+    return { name: declaration.id.name, fn: declaration.init }
+}
+
+interface ComposableSource {
+    name: string
+    fn: t.FunctionDeclaration | t.ArrowFunctionExpression | t.FunctionExpression
+    statement: t.Statement
+}
+
+function getComposableSource(
+    statement: t.Statement,
+): ComposableSource | null {
+    const declaration = t.isExportNamedDeclaration(statement)
+        ? statement.declaration
+        : statement
+    if (
+        t.isFunctionDeclaration(declaration) &&
+        declaration.id &&
+        /^use[A-Z]/.test(declaration.id.name)
+    ) {
+        return { name: declaration.id.name, fn: declaration, statement }
+    }
+    if (
+        t.isVariableDeclaration(declaration) &&
+        declaration.declarations.length === 1
+    ) {
+        const composable = getLocalComposableFunction(declaration.declarations[0])
+        if (composable) return { ...composable, statement }
+    }
+    return null
+}
+
+function createTranslatedComposable(
+    source: ComposableSource,
+    localName: string,
+    body: t.Statement[],
+): t.Statement {
+    if (t.isFunctionDeclaration(source.fn)) {
+        const declaration = t.cloneNode(source.fn, true)
+        declaration.id = t.identifier(localName)
+        declaration.body = t.blockStatement(body)
+        return declaration
+    }
+    const originalDeclaration = t.isExportNamedDeclaration(source.statement)
+        ? source.statement.declaration
+        : source.statement
+    if (!t.isVariableDeclaration(originalDeclaration)) {
+        return t.variableDeclaration('const', [
+            t.variableDeclarator(
+                t.identifier(localName),
+                t.arrowFunctionExpression(
+                    source.fn.params.map((parameter) => t.cloneNode(parameter, true)),
+                    t.blockStatement(body),
+                ),
+            ),
+        ])
+    }
+    const declaration = t.cloneNode(originalDeclaration, true)
+    const declarator = declaration.declarations[0]
+    if (!declarator || !t.isIdentifier(declarator.id)) {
+        fail(localName, 'composable', 'expected a named composable function')
+    }
+    declarator.id.name = localName
+    const fn = declarator.init
+    if (!t.isArrowFunctionExpression(fn) && !t.isFunctionExpression(fn)) {
+        fail(localName, 'composable', 'expected an arrow or function expression')
+    }
+    fn.body = t.blockStatement(body)
+    return declaration
+}
+
 function getSetterName(name: string, states: Map<string, ComposableState>): string {
     const setter = `set${name.charAt(0).toUpperCase()}${name.slice(1)}`
     if ([...states.values()].some((state) => state.setter === setter)) {
@@ -401,10 +484,184 @@ function transformCallStatement(
     return [transformVueStatement(statement, states, componentName)]
 }
 
+function getMountedWatchCall(
+    call: t.CallExpression,
+    importedNames: Map<string, string>,
+    namespaceImports: Set<string>,
+): t.CallExpression | null {
+    const callback = call.arguments[0]
+    if (
+        !callback ||
+        t.isSpreadElement(callback) ||
+        (!t.isArrowFunctionExpression(callback) &&
+            !t.isFunctionExpression(callback)) ||
+        callback.async ||
+        callback.params.length > 0
+    ) {
+        return null
+    }
+    const callbackStatement = t.isBlockStatement(callback.body)
+        ? callback.body.body.length === 1
+            ? callback.body.body[0]
+            : null
+        : t.isCallExpression(callback.body)
+            ? t.expressionStatement(callback.body)
+            : null
+    if (
+        !callbackStatement ||
+        !t.isExpressionStatement(callbackStatement) ||
+        !t.isCallExpression(callbackStatement.expression) ||
+        getCalleeName(callbackStatement.expression, importedNames, namespaceImports) !== 'watch'
+    ) {
+        return null
+    }
+    return callbackStatement.expression
+}
+
+function transformLocalComposable(
+    name: string,
+    sourceBody: t.Statement[],
+    componentName: string,
+    importedNames: Map<string, string>,
+    namespaceImports: Set<string>,
+    emitInfo: EmitInfo | null,
+    diagnostics: VueScriptResult['diagnostics'],
+    watchStart: number,
+    lifecycleStart: number,
+): { body: t.Statement[]; watchCount: number; lifecycleCount: number } {
+    const states = new Map<string, ComposableState>()
+    for (const statement of sourceBody) {
+        if (!t.isVariableDeclaration(statement)) continue
+        for (const declarator of statement.declarations) {
+            const composableName = getCalleeName(
+                declarator.init,
+                importedNames,
+                namespaceImports,
+            )
+            if (!composableName || !['ref', 'reactive', 'computed'].includes(composableName)) {
+                continue
+            }
+            const stateName = getDeclaratorName(declarator, componentName)
+            const setter = composableName === 'computed'
+                ? ''
+                : getSetterName(stateName, states)
+            states.set(stateName, {
+                name: stateName,
+                setter,
+                kind: composableName as ComposableState['kind'],
+            })
+        }
+    }
+
+    let watchCount = 0
+    let lifecycleCount = 0
+    const body: t.Statement[] = []
+    for (const statement of sourceBody) {
+        if (t.isVariableDeclaration(statement)) {
+            for (const declarator of statement.declarations) {
+                const composableName = getCalleeName(
+                    declarator.init,
+                    importedNames,
+                    namespaceImports,
+                )
+                if (
+                    composableName &&
+                    ['ref', 'reactive', 'computed'].includes(composableName)
+                ) {
+                    body.push(transformComposableDeclaration(
+                        composableName,
+                        getDeclaratorName(declarator, componentName),
+                        declarator.init as t.CallExpression,
+                        { componentName, states, diagnostics },
+                    ))
+                    continue
+                }
+                const transformed = transformScriptCalls(
+                    t.variableDeclaration(statement.kind, [
+                        t.cloneNode(declarator, true),
+                    ]),
+                    componentName,
+                    importedNames,
+                    namespaceImports,
+                    emitInfo,
+                    diagnostics,
+                )
+                body.push(transformVueStatement(transformed, states, componentName))
+            }
+            continue
+        }
+
+        if (t.isExpressionStatement(statement) && t.isCallExpression(statement.expression)) {
+            const composableName = getCalleeName(
+                statement.expression,
+                importedNames,
+                namespaceImports,
+            )
+            const mountedWatch = composableName === 'onMounted'
+                ? getMountedWatchCall(
+                    statement.expression,
+                    importedNames,
+                    namespaceImports,
+                )
+                : null
+            const translatedName = mountedWatch ? 'watch' : composableName
+            const translatedCall = mountedWatch ?? statement.expression
+            if (
+                translatedName &&
+                ['watch', 'watchEffect', ...lifecycleHooks].includes(translatedName)
+            ) {
+                const translated = transformCallStatement(
+                    statement,
+                    translatedName,
+                    translatedCall,
+                    states,
+                    componentName,
+                    watchStart + watchCount,
+                    lifecycleStart + lifecycleCount,
+                    diagnostics,
+                )
+                watchCount += translatedName === 'watch' ? 1 : 0
+                lifecycleCount += !mountedWatch && lifecycleHooks.has(translatedName) ? 1 : 0
+                body.push(...translated.map((item) => {
+                    const callsTransformed = transformScriptCalls(
+                        item,
+                        componentName,
+                        importedNames,
+                        namespaceImports,
+                        emitInfo,
+                        diagnostics,
+                    )
+                    return transformVueStatement(callsTransformed, states, componentName)
+                }))
+                continue
+            }
+        }
+
+        const callsTransformed = transformScriptCalls(
+            statement,
+            componentName,
+            importedNames,
+            namespaceImports,
+            emitInfo,
+            diagnostics,
+        )
+        body.push(transformVueStatement(callsTransformed, states, componentName))
+    }
+
+    diagnostics.push({
+        componentName,
+        construct: name,
+        message: 'Local Vue composable body was inspected and translated as a React custom hook; verify framework-specific timing and returned values.',
+        severity: 'warning',
+    })
+    return { body, watchCount, lifecycleCount }
+}
+
 export function convertVueScript(
     source: string,
     componentName: string,
     emitInfo: EmitInfo | null = null,
+    customComposableSources: string[] = [],
 ): VueScriptResult {
     const ast = parse(source, {
         sourceType: 'module',
@@ -426,6 +683,51 @@ export function convertVueScript(
     collectVueImports(ast.program, importedNames, namespaceImports)
     validateNamespaceCalls(ast.program, namespaceImports, componentName)
     const diagnostics: VueScriptResult['diagnostics'] = []
+    const importedComposableNames = new Map<string, string>()
+    for (const statement of ast.program.body) {
+        if (!t.isImportDeclaration(statement) || statement.source.value === 'vue') continue
+        for (const specifier of statement.specifiers) {
+            if (
+                t.isImportSpecifier(specifier) &&
+                t.isIdentifier(specifier.imported) &&
+                /^use[A-Z]/.test(specifier.imported.name)
+            ) {
+                importedComposableNames.set(specifier.local.name, specifier.imported.name)
+            }
+        }
+    }
+    const composableSources = new Map<
+        string,
+        { source: ComposableSource; importedNames: Map<string, string>; namespaces: Set<string> }
+    >()
+    const blockedComposableSources = new Set<string>()
+    for (const sourceText of customComposableSources) {
+        const sourceAst = parse(sourceText, {
+            sourceType: 'module',
+            plugins: ['typescript', 'jsx'],
+        })
+        const sourceImportedNames = new Map<string, string>()
+        const sourceNamespaces = new Set<string>()
+        collectVueImports(sourceAst.program, sourceImportedNames, sourceNamespaces)
+        const hasExternalImports = sourceAst.program.body.some(
+            (statement) =>
+                t.isImportDeclaration(statement) &&
+                statement.source.value !== 'vue',
+        )
+        for (const statement of sourceAst.program.body) {
+            const composable = getComposableSource(statement)
+            if (!composable) continue
+            if (hasExternalImports) {
+                blockedComposableSources.add(composable.name)
+                continue
+            }
+            composableSources.set(composable.name, {
+                source: composable,
+                importedNames: sourceImportedNames,
+                namespaces: sourceNamespaces,
+            })
+        }
+    }
 
     const states = new Map<string, ComposableState>()
     for (const statement of ast.program.body) {
@@ -452,7 +754,57 @@ export function convertVueScript(
     const componentStatements: t.Statement[] = []
     let watchIndex = 0
     let lifecycleIndex = 0
+    const convertedComposableNames = new Set<string>()
+    for (const [localName, importedName] of importedComposableNames) {
+        const source = composableSources.get(importedName)
+        if (!source) {
+            diagnostics.push({
+                componentName,
+                construct: localName,
+                message: blockedComposableSources.has(importedName)
+                    ? 'Imported composable has additional module imports and was kept as an external dependency; its body cannot be translated safely.'
+                    : 'Imported composable source was not provided or could not be resolved; its body was not inspected.',
+                severity: 'warning',
+            })
+            continue
+        }
+        if (source.source.fn.async) {
+            fail(
+                componentName,
+                localName,
+                'async composables cannot be represented as React custom hooks',
+            )
+        }
+        const fnBody = source.source.fn.body
+        const sourceBody = t.isBlockStatement(fnBody)
+            ? fnBody.body
+            : [t.returnStatement(fnBody)]
+        const transformed = transformLocalComposable(
+            localName,
+            sourceBody,
+            componentName,
+            source.importedNames,
+            source.namespaces,
+            emitInfo,
+            diagnostics,
+            watchIndex,
+            lifecycleIndex,
+        )
+        componentStatements.push(
+            createTranslatedComposable(source.source, localName, transformed.body),
+        )
+        convertedComposableNames.add(localName)
+        watchIndex += transformed.watchCount
+        lifecycleIndex += transformed.lifecycleCount
+    }
     for (const statement of ast.program.body) {
+        if (
+            t.isExpressionStatement(statement) &&
+            (isMacroCall(statement.expression, 'defineProps') ||
+                isMacroCall(statement.expression, 'defineEmits'))
+        ) {
+            continue
+        }
         if (t.isImportDeclaration(statement) && statement.source.value === 'vue') {
             const remaining = statement.specifiers.filter((specifier) => {
                 if (t.isImportDefaultSpecifier(specifier) ||
@@ -492,8 +844,94 @@ export function convertVueScript(
             )
             continue
         }
+        if (t.isVariableDeclaration(statement) && statement.declarations.length === 1) {
+            const declarator = statement.declarations[0]
+            const localComposable = getLocalComposableFunction(declarator)
+            if (declarator && localComposable) {
+                if (localComposable.fn.async) {
+                    fail(
+                        componentName,
+                        localComposable.name,
+                        'async composables cannot be represented as React custom hooks',
+                    )
+                }
+                const sourceBody = t.isBlockStatement(localComposable.fn.body)
+                    ? localComposable.fn.body.body
+                    : [t.returnStatement(localComposable.fn.body)]
+                const transformed = transformLocalComposable(
+                    localComposable.name,
+                    sourceBody,
+                    componentName,
+                    importedNames,
+                    namespaceImports,
+                    emitInfo,
+                    diagnostics,
+                    watchIndex,
+                    lifecycleIndex,
+                )
+                const converted = t.cloneNode(statement, true)
+                const convertedInitializer = converted.declarations[0]?.init
+                if (
+                    t.isArrowFunctionExpression(convertedInitializer) ||
+                    t.isFunctionExpression(convertedInitializer)
+                ) {
+                    convertedInitializer.body = t.blockStatement(transformed.body)
+                }
+                componentStatements.push(converted)
+                watchIndex += transformed.watchCount
+                lifecycleIndex += transformed.lifecycleCount
+                continue
+            }
+        }
+        if (
+            t.isFunctionDeclaration(statement) &&
+            statement.id &&
+            /^use[A-Z]/.test(statement.id.name)
+        ) {
+            if (statement.async) {
+                fail(
+                    componentName,
+                    statement.id.name,
+                    'async composables cannot be represented as React custom hooks',
+                )
+            }
+            const transformed = transformLocalComposable(
+                statement.id.name,
+                statement.body.body,
+                componentName,
+                importedNames,
+                namespaceImports,
+                emitInfo,
+                diagnostics,
+                watchIndex,
+                lifecycleIndex,
+            )
+            componentStatements.push(
+                t.functionDeclaration(
+                    t.cloneNode(statement.id),
+                    statement.params.map((parameter) => t.cloneNode(parameter, true)),
+                    t.blockStatement(transformed.body),
+                    statement.generator,
+                    statement.async,
+                ),
+            )
+            watchIndex += transformed.watchCount
+            lifecycleIndex += transformed.lifecycleCount
+            continue
+        }
         if (t.isImportDeclaration(statement)) {
-            moduleStatements.push(statement)
+            const remaining = statement.specifiers.filter(
+                (specifier) =>
+                    !(
+                        t.isImportSpecifier(specifier) &&
+                        convertedComposableNames.has(specifier.local.name)
+                    ),
+            )
+            if (remaining.length) {
+                moduleStatements.push(
+                    t.importDeclaration(remaining, t.cloneNode(statement.source)),
+                )
+            }
             continue
         }
 
@@ -540,20 +978,29 @@ export function convertVueScript(
                     importedNames,
                     namespaceImports,
                 )
+                const mountedWatch = composableName === 'onMounted'
+                    ? getMountedWatchCall(
+                        item.expression,
+                        importedNames,
+                        namespaceImports,
+                    )
+                    : null
+                const translatedName = mountedWatch ? 'watch' : composableName
+                const translatedCall = mountedWatch ?? item.expression
                 if (
-                    composableName &&
-                    ['watch', 'watchEffect', ...lifecycleHooks].includes(composableName)
+                    translatedName &&
+                    ['watch', 'watchEffect', ...lifecycleHooks].includes(translatedName)
                 ) {
                     const translatedStatements = transformCallStatement(
-                            item,
-                            composableName,
-                            item.expression,
-                            states,
-                            componentName,
-                            watchIndex,
-                            lifecycleIndex,
-                            diagnostics,
-                        )
+                        item,
+                        translatedName,
+                        translatedCall,
+                        states,
+                        componentName,
+                        watchIndex,
+                        lifecycleIndex,
+                        diagnostics,
+                    )
                     componentStatements.push(
                         ...translatedStatements.map((translated) =>
                             transformScriptCalls(
@@ -566,8 +1013,10 @@ export function convertVueScript(
                             ),
                         ),
                     )
-                    if (composableName === 'watch') watchIndex += 1
-                    if (lifecycleHooks.has(composableName)) lifecycleIndex += 1
+                    if (translatedName === 'watch') watchIndex += 1
+                    if (!mountedWatch && lifecycleHooks.has(translatedName)) {
+                        lifecycleIndex += 1
+                    }
                     continue
                 }
             }
