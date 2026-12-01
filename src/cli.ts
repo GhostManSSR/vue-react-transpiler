@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { parse } from '@babel/parser'
+import { parse as parseSfc } from '@vue/compiler-sfc'
 import {
     convertReactToVue,
     ReactToVueConversionError,
@@ -118,7 +119,13 @@ async function main(): Promise<void> {
             componentName,
             customHookSources: await loadCustomHookSources(inputPath, source),
         })
-        : convertVueToReact(source, { componentName })
+        : convertVueToReact(source, {
+            componentName,
+            customComposableSources: await loadCustomHookSources(
+                inputPath,
+                parseSfc(source, { filename: inputPath }).descriptor.scriptSetup?.content ?? '',
+            ),
+        })
 
     await writeFile(outputPath, `${result.code}\n`, 'utf8')
 
