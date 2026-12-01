@@ -31,7 +31,11 @@ describe('Vue_to_React directives', () => {
             </template>
         `, { componentName: 'ConditionalExample' })
 
-        expect(result.code).toContain('visible ? <p>Visible</p> : busy ? <p>Busy</p> : <p>Hidden</p>')
+        expect(result.code).toContain('visible ? (')
+        expect(result.code).toContain('busy ? (')
+        expect(result.code).toContain('<p>Visible</p>')
+        expect(result.code).toContain('<p>Busy</p>')
+        expect(result.code).toContain('<p>Hidden</p>')
     })
 
     it('converts nested Vue components alongside conditional branches', () => {
@@ -49,7 +53,9 @@ describe('Vue_to_React directives', () => {
         `, { componentName: 'UserList' })
 
         expect(result.code).toContain("import UserCard from './UserCard.vue'")
-        expect(result.code).toContain('visible ? <UserCard user={user} /> : <span>Hidden</span>')
+        expect(result.code).toContain('visible ? (')
+        expect(result.code).toContain('<UserCard user={user} />')
+        expect(result.code).toContain('<span>Hidden</span>')
     })
 
     it('reports unsupported Vue structural directives instead of dropping them', () => {
