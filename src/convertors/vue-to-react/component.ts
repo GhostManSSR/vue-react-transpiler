@@ -8,6 +8,143 @@ import type { ComposableState } from './composables/types.js'
 
 import { generate } from '../../utils/babel.js'
 
+const jsxReturnPlaceholder = '__VUE_REACT_FORMATTED_JSX__'
+
+function indentCode(code: string, depth: number): string {
+    const indentation = '  '.repeat(depth)
+    return code.split('\n').map((line) => `${indentation}${line}`).join('\n')
+}
+
+function printGenerated(node: t.Node): string {
+    return generate(node, { comments: false, retainLines: false, concise: false }).code
+}
+
+function printJsxExpression(
+    expression: t.Expression,
+    depth: number,
+    wrap = true,
+): string {
+    if (t.isJSXElement(expression) || t.isJSXFragment(expression)) {
+        return printJsxNode(expression, depth)
+    }
+    if (t.isConditionalExpression(expression)) {
+        const contentDepth = depth + (wrap ? 1 : 0)
+        const lines = [
+            indentCode(`${printGenerated(expression.test)} ? (`, contentDepth),
+            printJsxExpression(expression.consequent, contentDepth + 1, false),
+            indentCode(') : (', contentDepth),
+            printJsxExpression(expression.alternate, contentDepth + 1, false),
+            indentCode(')', contentDepth),
+        ]
+        return wrap
+            ? [indentCode('{', depth), ...lines, indentCode('}', depth)].join('\n')
+            : lines.join('\n')
+    }
+    if (t.isLogicalExpression(expression) && expression.operator === '&&') {
+        const contentDepth = depth + (wrap ? 1 : 0)
+        const lines = [
+            indentCode(`${printGenerated(expression.left)} && (`, contentDepth),
+            printJsxExpression(expression.right, contentDepth + 1, false),
+            indentCode(')', contentDepth),
+        ]
+        return wrap
+            ? [indentCode('{', depth), ...lines, indentCode('}', depth)].join('\n')
+            : lines.join('\n')
+    }
+    return indentCode(wrap ? `{${printGenerated(expression)}}` : printGenerated(expression), depth)
+}
+
+function printJsxChild(
+    child: t.JSXElement['children'][number],
+    depth: number,
+): string {
+    if (t.isJSXText(child)) {
+        const text = child.value.replace(/\s+/g, ' ')
+        const trimmed = text.trim()
+        if (!trimmed) return ''
+        const content = `${/^\s/.test(text) ? '{" "}' : ''}${trimmed}${/\s$/.test(text) ? '{" "}' : ''}`
+        return indentCode(content, depth)
+    }
+    if (t.isJSXExpressionContainer(child)) {
+        return t.isJSXEmptyExpression(child.expression)
+            ? ''
+            : printJsxExpression(child.expression, depth)
+    }
+    if (t.isJSXElement(child) || t.isJSXFragment(child)) {
+        return printJsxNode(child, depth)
+    }
+    return indentCode(`{...${printGenerated(child.expression)}}`, depth)
+}
+
+function printJsxNode(
+    node: t.JSXElement | t.JSXFragment,
+    depth: number,
+): string {
+    if (t.isJSXFragment(node)) {
+        const children = node.children
+            .map((child) => printJsxChild(child, depth + 1))
+            .filter(Boolean)
+        if (!children.length) return '<></>'
+        const hasElementChildren = node.children.some(
+            (child) => t.isJSXElement(child) || t.isJSXFragment(child),
+        )
+        return hasElementChildren
+            ? `<>\n${children.join('\n')}\n${'  '.repeat(depth)}</>`
+            : `<>${node.children.map((child) => printJsxInlineChild(child)).join('')}</>`
+    }
+
+    const tag = printGenerated(node.openingElement.name)
+    const attributes = node.openingElement.attributes.map(printGenerated)
+    const indentation = '  '.repeat(depth)
+    const inlineOpening = `${indentation}<${tag}${attributes.length ? ` ${attributes.join(' ')}` : ''}${node.openingElement.selfClosing ? ' />' : '>'}`
+    const isMultilineOpening = inlineOpening.includes('\n') ||
+        indentation.length + inlineOpening.length > 100
+    const opening = isMultilineOpening
+        ? `${indentation}<${tag}\n${attributes.map((attribute) => indentCode(attribute, depth + 1)).join('\n')}\n${indentation}${node.openingElement.selfClosing ? '/>' : '>'}`
+        : inlineOpening
+    if (node.openingElement.selfClosing) return opening
+
+    const hasElementChildren = node.children.some(
+        (child) =>
+            t.isJSXElement(child) ||
+            t.isJSXFragment(child) ||
+            (t.isJSXExpressionContainer(child) &&
+                t.isExpression(child.expression) &&
+                (t.isJSXElement(child.expression) ||
+                    t.isJSXFragment(child.expression) ||
+                    t.isConditionalExpression(child.expression) ||
+                    (t.isLogicalExpression(child.expression) &&
+                        t.isJSXElement(child.expression.right)))),
+    )
+    const children = node.children
+        .map((child) => printJsxChild(child, depth + 1))
+        .filter(Boolean)
+    const closing = `</${tag}>`
+    if (!children.length) return `${opening}${closing}`
+    if (!hasElementChildren) {
+        const inlineChildren = node.children
+            .map((child) => printJsxInlineChild(child))
+            .join('')
+        return `${opening}${inlineChildren}${closing}`
+    }
+    return `${opening}\n${children.join('\n')}\n${indentation}${closing}`
+}
+
+function printJsxInlineChild(child: t.JSXElement['children'][number]): string {
+    if (t.isJSXText(child)) return child.value
+    if (t.isJSXExpressionContainer(child)) {
+        if (t.isJSXEmptyExpression(child.expression)) return ''
+        if (t.isJSXElement(child.expression) || t.isJSXFragment(child.expression)) {
+            return printJsxNode(child.expression, 0)
+        }
+        return `{${printGenerated(child.expression)}}`
+    }
+    if (t.isJSXElement(child) || t.isJSXFragment(child)) {
+        return printJsxNode(child, 0)
+    }
+    return `{...${printGenerated(child.expression)}}`
+}
+
 function createPropsInterface(
     componentName: string,
     props: PropInfo[],
@@ -286,7 +423,7 @@ function createComponent(
     componentName: string,
     props: PropInfo[],
     emitInfo: EmitInfo | null,
-    template: t.JSXElement,
+    template: t.Expression,
     scriptStatements: t.Statement[],
 ): t.FunctionDeclaration {
     const names = [
@@ -374,7 +511,7 @@ export function generateReactCode(
                 componentName,
                 props,
                 emitInfo,
-                jsxElement,
+                t.identifier(jsxReturnPlaceholder),
                 options.componentStatements ?? [],
             ),
         ),
@@ -382,7 +519,7 @@ export function generateReactCode(
 
     const ast = t.file(program)
 
-    return generate(ast, {
+    const generated = generate(ast, {
         comments: false,
         retainLines: false,
         concise: false,
@@ -390,4 +527,9 @@ export function generateReactCode(
             minimal: true,
         },
     }).code
+    const returnPlaceholder = `return ${jsxReturnPlaceholder};`
+    return generated.replace(
+        returnPlaceholder,
+        `return (\n${printJsxNode(jsxElement, 2)}\n  );`,
+    )
 }
