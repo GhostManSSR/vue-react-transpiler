@@ -1,6 +1,6 @@
 {
-  "name": "vue-to-react-ast",
-  "version": "0.1.0",
+  "name": "vue-react-transpiler",
+  "version": "1.0.0",
   "description": "Small AST-based Vue SFC to React TSX converter",
   "workspaces": [
     "playground/react",
