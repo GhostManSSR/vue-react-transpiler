@@ -10,6 +10,8 @@ The two conversion directions live independently under `src/convertors`:
 
 React custom hooks declared in the component source are translated as Vue setup composables; the CLI also resolves local named custom-hook imports so it can inspect their bodies. Programmatic callers can pass imported hook source text through `ReactToVueOptions.customHookSources`. Hook return values must expose reactive state directly (for example, in an object or tuple); computed return expressions require an explicit Vue `computed()`.
 
+Vue `<script setup>` local `useX` function declarations and arrow functions are inspected and emitted as React custom hooks. The converter translates supported state and effect constructs inside these bodies; unknown imported composables and unsupported framework APIs still require manual migration.
+
 `useRef` is represented by Vue `ref()` and element refs become Vue template refs. Since Vue refs are reactive while React refs do not trigger renders, this conversion reports a warning. `useContext` is mapped to `inject()` using the context variable name as a string key; the corresponding React provider must be migrated to `provide()` with the same key, so this also reports a warning.
 
 React `useEffect` callbacks with dependencies are emitted as a `watch` created on mount; Vue's watcher cleanup handles dependency changes and unmounts without generated cleanup variables or runner functions. Mount-only effects still use lifecycle hooks. Effects without dependencies use `watchEffect` and report the React/Vue tracking difference.
@@ -19,6 +21,8 @@ Vue-to-React currently translates `ref`, object-literal `reactive`, synchronous 
 The converter rejects forms whose behavior it cannot preserve safely, including nested reactive-object mutations, `computed` writes, async effect callbacks, watch callbacks that need old/new values, and `onBeforeMount`. Vue `watch` is converted to a React effect with a warning because flush timing, deep observation, and callback scheduling differ. `computed` is recalculated on each React render; `watchEffect` can rerun after unrelated renders. Those differences, along with `nextTick`, `onMounted`, and `onUnmounted` scheduling, are reported as diagnostics.
 
 Tests are grouped by direction under `tests/React_to_Vue/` and `tests/Vue_to_React/`, with focused files for hooks, directives, and conditional rendering.
+
+Run the local support matrix in WSL with the instructions in [tools/compatibility-matrix/README.md](./tools/compatibility-matrix/README.md).
 
 ## Live conversion playgrounds
 
