@@ -22,32 +22,33 @@ const loading = ref(false);
 
 const error = ref<string | null>(null);
 
-const __runEffect0 = () => {
-const controller = new AbortController();
-const loadUser = async () => {
+const loadUser = async (signal: AbortSignal) => {
   loading.value = true;
   error.value = null;
   try {
     const response = await fetch(`/api/users/${userId}`, {
-      signal: controller.signal
+      signal
     });
     if (!response.ok) {
-      throw new Error('Unable to load user');
+      throw new Error("Unable to load user");
     }
-    const nextUser: User = await response.json();
+    const nextUser = (await response.json()) as User;
     user.value = nextUser;
-    onLoaded?.(nextUser);
+    (_fn => _fn == null ? undefined : _fn(nextUser))(onLoaded);
   } catch (cause) {
-    if (!controller.signal.aborted) {
+    if (!signal.aborted) {
       error.value = cause instanceof Error ? cause.message : String(cause);
     }
   } finally {
-    if (!controller.signal.aborted) {
+    if (!signal.aborted) {
       loading.value = false;
     }
   }
 };
-void loadUser();
+
+const __runEffect0 = () => {
+const controller = new AbortController();
+void loadUser(controller.signal);
 
 return () => {
   controller.abort();
@@ -58,11 +59,16 @@ let __cleanupEffect0: (() => void) | undefined;
 
 onMounted(() => { __cleanupEffect0 = __runEffect0(); });
 
-watch(() => [userId, onLoaded], () => { __cleanupEffect0?.(); __cleanupEffect0 = __runEffect0(); }, { flush: 'post' });
+watch(() => [userId, onLoaded], () => { if (__cleanupEffect0) __cleanupEffect0(); __cleanupEffect0 = __runEffect0(); }, { flush: 'post' });
 
-onUnmounted(() => { __cleanupEffect0?.(); });
+onUnmounted(() => { if (__cleanupEffect0) __cleanupEffect0(); });
+
+const handleClear = () => {
+  user.value = null;
+  error.value = null;
+};
 </script>
 
 <template>
-  <section><p>{{ loading ? 'Loading...' : user?.name ?? 'User not found' }}</p><p>{{ error }}</p><button :disabled="loading" @click="() => user = null">Clear</button></section>
+  <section><p>{{ loading ? "Loading..." : (_opt => _opt == null ? undefined : _opt.name)(user) ?? "User not found" }}</p><template v-if="error"><p role="alert">{{ error }}</p></template><button type="button" :disabled="loading" @click="handleClear">Clear</button></section>
 </template>

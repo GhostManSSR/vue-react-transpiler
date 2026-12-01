@@ -12,6 +12,5 @@ export const Component: React.FC<ComponentProps> = (props: ComponentProps) => {
     type,
     onClick
   } = props;
-
   return <button type={type} disabled={disabled} onClick={() => onClick?.()}>{msg}</button>;
 };
