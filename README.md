@@ -53,3 +53,11 @@ npm run dev --workspace @vue-react-transpiler/vue-playground -- --port 4174
 ```
 
 Open `http://localhost:4173` or `http://localhost:4174`, sign in with the demo button, and verify navigation to `/home`.
+
+## CI and releases
+
+GitHub Actions runs the `lint`, `build`, and `test` jobs in sequence on pushes to
+any branch and on pull requests. A `v*` tag also runs that pipeline; publishing
+to npm is skipped unless the tagged commit is reachable from `main` and the tag
+matches the package version (for example, `v1.0.0`). Configure the repository's
+`NPM_TOKEN` secret to enable npm publishing.
