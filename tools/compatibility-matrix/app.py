@@ -90,6 +90,20 @@ FEATURES: Final = [
         "note": "React context key/provider и Vue provide/inject требуют согласованного ручного переноса; provider API не выводится автоматически.",
     },
     {
+        "category": "Server Components",
+        "feature": "Async Server Components / top-level await",
+        "react_to_vue": "partial",
+        "vue_to_react": "partial",
+        "note": "Async React-компоненты преобразуются в Vue async setup, а Vue top-level await — в async React-компонент. Требуется SSR/RSC runtime; streaming, Suspense и framework-specific data loading не переносятся.",
+    },
+    {
+        "category": "Server Components",
+        "feature": "React client/server boundaries",
+        "react_to_vue": "partial",
+        "vue_to_react": "unsupported",
+        "note": "'use client' даёт предупреждение, но клиентская граница не имеет эквивалента в Vue; async client-компоненты и модули 'use server' отклоняются. Vue composables и React hooks внутри async Server Components не поддерживаются.",
+    },
+    {
         "category": "Рендеринг и события",
         "feature": "Условный рендеринг",
         "react_to_vue": "supported",
