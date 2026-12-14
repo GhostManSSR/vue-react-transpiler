@@ -121,13 +121,13 @@ jobs:
             echo "::notice::Release skipped because the tag is not reachable from main."
           fi
 
-      - name: Verify tag matches package version
+      - name: Set package version from release tag
         if: steps.main.outputs.eligible == 'true'
         run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package version v$version."
-            exit 1
+          version="${GITHUB_REF_NAME#v}"
+          current_version=$(node -p "require('./package.json').version")
+          if [ "$current_version" != "$version" ]; then
+            npm version "$version" --no-git-tag-version --ignore-scripts
           fi
 
       - name: Download build artifacts
