@@ -45,6 +45,33 @@ export function eventName(name: string): string | null {
     return nativeName.toLowerCase()
 }
 
+function getConditionalElement(
+    expression: t.Expression,
+): { test: t.Expression; element: t.JSXElement; inverted: boolean } | null {
+    if (!t.isConditionalExpression(expression)) return null
+    if (
+        t.isJSXElement(expression.consequent) &&
+        t.isNullLiteral(expression.alternate)
+    ) {
+        return {
+            test: expression.test,
+            element: expression.consequent,
+            inverted: false,
+        }
+    }
+    if (
+        t.isNullLiteral(expression.consequent) &&
+        t.isJSXElement(expression.alternate)
+    ) {
+        return {
+            test: expression.test,
+            element: expression.alternate,
+            inverted: true,
+        }
+    }
+    return null
+}
+
 function toVueAttributeName(name: string): string {
     const names: Record<string, string> = {
         readOnly: 'readonly',
@@ -183,6 +210,26 @@ function transformChild(
             return `<template v-if="${escapeAttribute(condition)}">\n${childIndent}${consequent}\n${indent}</template>\n${indent}<template v-else>\n${childIndent}${alternate}\n${indent}</template>`
         }
 
+        const conditionalElement = getConditionalElement(expression)
+        if (conditionalElement) {
+            const condition = printNode(
+                transformExpression(
+                    conditionalElement.test,
+                    states,
+                    'template',
+                    componentName,
+                ),
+            )
+            const element = transformElement(
+                conditionalElement.element,
+                states,
+                componentName,
+                depth + 1,
+            )
+            const guard = conditionalElement.inverted ? `!(${condition})` : condition
+            return `<template v-if="${escapeAttribute(guard)}">\n${'  '.repeat(depth + 1)}${element}\n${'  '.repeat(depth)}</template>`
+        }
+
         if (t.isJSXElement(expression)) {
             return transformElement(expression, states, componentName, depth)
         }
@@ -226,8 +273,9 @@ export function transformElement(
                     (t.isLogicalExpression(child.expression) &&
                         t.isJSXElement(child.expression.right)) ||
                     (t.isConditionalExpression(child.expression) &&
-                        t.isJSXElement(child.expression.consequent) &&
-                        t.isJSXElement(child.expression.alternate)))),
+                        (getConditionalElement(child.expression) !== null ||
+                            (t.isJSXElement(child.expression.consequent) &&
+                                t.isJSXElement(child.expression.alternate)))))),
     )
     const formattedChildren = hasElementChildren
         ? `\n${children

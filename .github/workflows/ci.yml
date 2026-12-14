@@ -4,7 +4,7 @@ name: CI/CD
 on:
   push:
     branches:
-      - main
+      - '**'
     tags:
       - 'v*'
   pull_request:
@@ -13,9 +13,30 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: 1. Build
+  lint:
+    name: 1. Lint
     runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+  build:
+    name: 2. Build
+    runs-on: ubuntu-latest
+    needs: lint
 
     steps:
       - name: Checkout repository
@@ -44,7 +65,7 @@ jobs:
           retention-days: 1
 
   test:
-    name: 2. Test
+    name: 3. Test
     runs-on: ubuntu-latest
     needs: build
 
@@ -67,14 +88,12 @@ jobs:
       - name: Run playground tests
         run: npm run playground:test
 
-  publish:
-    name: 3. Publish to npm
+  release:
+    name: 4. Release to npm
     runs-on: ubuntu-latest
-    needs:
-      - build
-      - test
+    needs: test
 
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
 
     permissions:
       contents: read
@@ -83,6 +102,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -90,13 +111,34 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      - name: Check that the tag points to main
+        id: main
+        run: |
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release skipped because the tag is not reachable from main."
+          fi
+
+      - name: Verify tag matches package version
+        if: steps.main.outputs.eligible == 'true'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package version v$version."
+            exit 1
+          fi
+
       - name: Download build artifacts
+        if: steps.main.outputs.eligible == 'true'
         uses: actions/download-artifact@v4
         with:
           name: npm-package
           path: dist/
 
       - name: Publish package
+        if: steps.main.outputs.eligible == 'true'
         run: npm publish --access public --provenance --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

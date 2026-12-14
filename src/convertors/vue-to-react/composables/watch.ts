@@ -140,13 +140,6 @@ function getSourceDependencies(
     return dependencies
 }
 
-function makeRef(name: string): t.Expression {
-    return t.memberExpression(
-        t.identifier(name),
-        t.identifier('current'),
-    )
-}
-
 function makeEffectCallback(
     callback: t.ArrowFunctionExpression | t.FunctionExpression,
     states: Map<string, ComposableState>,

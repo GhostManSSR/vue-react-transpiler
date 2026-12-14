@@ -20,6 +20,8 @@ Vue-to-React currently translates `ref`, object-literal `reactive`, synchronous 
 
 The converter rejects forms whose behavior it cannot preserve safely, including nested reactive-object mutations, `computed` writes, async effect callbacks, watch callbacks that need old/new values, and `onBeforeMount`. Vue `watch` is converted to a React effect with a warning because flush timing, deep observation, and callback scheduling differ. `computed` is recalculated on each React render; `watchEffect` can rerun after unrelated renders. Those differences, along with `nextTick`, `onMounted`, and `onUnmounted` scheduling, are reported as diagnostics.
 
+Async React function components with top-level `await` can be converted to Vue `<script setup>` async setup components. Vue `<script setup>` with top-level `await` can be converted to an async React Server Component. Async server components must not use React hooks or Vue composables, and the React output must run in a framework with Server Component support. Streaming, Suspense boundaries, framework-specific data loading, and server actions are not translated. React `'use client'` boundaries generate a warning because Vue has no matching module directive; `'use server'` action modules are rejected.
+
 Tests are grouped by direction under `tests/React_to_Vue/` and `tests/Vue_to_React/`, with focused files for hooks, directives, and conditional rendering.
 
 Run the local support matrix in WSL with the instructions in [tools/compatibility-matrix/README.md](./tools/compatibility-matrix/README.md).
@@ -51,3 +53,11 @@ npm run dev --workspace @vue-react-transpiler/vue-playground -- --port 4174
 ```
 
 Open `http://localhost:4173` or `http://localhost:4174`, sign in with the demo button, and verify navigation to `/home`.
+
+## CI and releases
+
+GitHub Actions runs the `lint`, `build`, and `test` jobs in sequence on pushes to
+any branch and on pull requests. A `v*` tag also runs that pipeline; publishing
+to npm is skipped unless the tagged commit is reachable from `main` and the tag
+matches the package version (for example, `v1.0.0`). Configure the repository's
+`NPM_TOKEN` secret to enable npm publishing.

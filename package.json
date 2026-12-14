@@ -45,6 +45,7 @@
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "lint": "eslint .",
     "build": "npm run clean && tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
@@ -65,12 +66,15 @@
     "@vue/compiler-sfc": "3.5.24"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/babel__generator": "^7.27.0",
     "@types/babel__traverse": "^7.28.0",
     "@types/node": "^26.6.4",
+    "eslint": "^10.17.0",
     "rollup": "^4.64.0",
     "tsup": "^8.5.1",
     "typescript": "^5.7.3",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^5.0.3"
   }
 }

@@ -7,7 +7,6 @@ import {
     printNode,
     transformExpression,
     transformNode,
-    type ExpressionMode,
 } from './expressions.js'
 import { transformElement } from './template.js'
 import {
@@ -341,6 +340,25 @@ function prepareScript(
     component: ComponentInfo,
     customHookSources: string[],
 ): PreparedScript {
+    if (component.isAsync) {
+        for (const statement of [...component.bodyStatements, component.render]) {
+            let hookName: string | null = null
+            t.traverseFast(statement, (node) => {
+                if (!hookName && t.isCallExpression(node)) {
+                    const name = getHookName(node)
+                    if (name && /^use[A-Z]/.test(name)) hookName = name
+                }
+            })
+            if (hookName) {
+                unsupported(
+                    component.name,
+                    hookName,
+                    'React Server Components cannot use client hooks or custom hooks',
+                )
+            }
+        }
+    }
+
     const states = new Map<string, StateBinding>()
     const callbackDependencies = new Map<string, t.Expression[]>()
     const vueImports = new Set<string>()
@@ -1061,6 +1079,26 @@ export function convertReactToVue(
         plugins: ['typescript', 'jsx'],
     })
     const component = getComponent(ast.program)
+    const hasUseClientDirective = ast.program.directives.some(
+        (directive) => directive.value.value === 'use client',
+    )
+    const hasUseServerDirective = ast.program.directives.some(
+        (directive) => directive.value.value === 'use server',
+    )
+    if (hasUseServerDirective) {
+        unsupported(
+            component.name,
+            "'use server'",
+            'Server action modules are not React component modules and cannot be converted as components',
+        )
+    }
+    if (hasUseClientDirective && component.isAsync) {
+        unsupported(
+            component.name,
+            "'use client'",
+            'Client components cannot be async Server Components',
+        )
+    }
     const props = getProps(ast.program, component.propsTypeName)
     const name = options.componentName ?? component.name
     let script: PreparedScript
@@ -1072,6 +1110,15 @@ export function convertReactToVue(
             component,
             options.customHookSources ?? [],
         )
+        if (hasUseClientDirective) {
+            script.diagnostics.push({
+                componentName: component.name,
+                construct: "'use client'",
+                message:
+                    'The React client boundary has no Vue equivalent; the generated SFC remains a regular Vue component.',
+                severity: 'warning',
+            })
+        }
         template = transformElement(
             component.render,
             script.states,

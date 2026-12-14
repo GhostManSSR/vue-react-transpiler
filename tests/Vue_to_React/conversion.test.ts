@@ -6,14 +6,9 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-    compileScript,
-    compileTemplate,
-    parse as parseSfc,
-} from '@vue/compiler-sfc'
 import { parse as parseBabel } from '@babel/parser'
 import { afterAll, describe, expect, it } from 'vitest'
-import {convertReactToVue, convertVueToReact, ReactToVueConversionError} from '../../src/index.js'
+import { convertVueToReact } from '../../src/index.js'
 
 const testComponentsDirectory = mkdtempSync(
     join(tmpdir(), 'vue-react-transpiler-test-components-'),
@@ -30,6 +25,34 @@ function createTestComponent(fileName: string, source: string): string {
 }
 
 describe('convertVueToReact', () => {
+    it('converts Vue top-level await into an async React Server Component', () => {
+        const result = convertVueToReact(`
+            <script setup lang="ts">
+            const user = await loadUser('ada');
+            </script>
+            <template><article><h1>{{ user.name }}</h1></article></template>
+        `, { componentName: 'UserCard' })
+
+        expect(result.code).toContain('export default async function UserCard({')
+        expect(result.code).toContain("const user = await loadUser('ada');")
+        expect(result.code).toContain('<h1>{user.name}</h1>')
+        expect(() => parseBabel(result.code, {
+            sourceType: 'module',
+            plugins: ['typescript', 'jsx'],
+        })).not.toThrow()
+    })
+
+    it('rejects Vue composables in components with top-level await', () => {
+        expect(() => convertVueToReact(`
+            <script setup lang="ts">
+            import { ref } from 'vue';
+            const user = await loadUser();
+            const count = ref(0);
+            </script>
+            <template><article>{{ user.name }} {{ count }}</article></template>
+        `)).toThrow('Vue composables cannot be represented inside a React Server Component')
+    })
+
     it('simplifies optional-chain IIFEs emitted by earlier converter versions', () => {
         const result = convertVueToReact(`
             <script setup lang="ts">
@@ -390,11 +413,13 @@ onUnmounted(() => { __cleanupEffect0?.(); });
             <template><div /></template>
         `)).toThrow('React has no equivalent that runs before the first DOM commit')
 
-        expect(() => convertVueToReact(`
+        const asyncServerComponent = convertVueToReact(`
             <script setup>
             await loadData();
             </script>
             <template><div /></template>
-        `)).toThrow('top-level await cannot be moved into a synchronous React component')
+        `)
+        expect(asyncServerComponent.code).toContain('async function')
+        expect(asyncServerComponent.code).toContain('await loadData()')
     })
 })

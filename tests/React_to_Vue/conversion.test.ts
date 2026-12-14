@@ -11,9 +11,8 @@ import {
     compileTemplate,
     parse as parseSfc,
 } from '@vue/compiler-sfc'
-import { parse as parseBabel } from '@babel/parser'
 import { afterAll, describe, expect, it } from 'vitest'
-import {convertReactToVue, convertVueToReact, ReactToVueConversionError} from '../../src/index.js'
+import { convertReactToVue, ReactToVueConversionError } from '../../src/index.js'
 
 const testComponentsDirectory = mkdtempSync(
     join(tmpdir(), 'vue-react-transpiler-test-components-'),
@@ -30,6 +29,102 @@ function createTestComponent(fileName: string, source: string): string {
 }
 
 describe('convertReactToVue', () => {
+    it('converts async Server Components into Vue async setup components', () => {
+        const result = convertReactToVue(`
+            export default async function UserCard({ userId }: { userId: string }) {
+                const user = await loadUser(userId);
+                return <article><h1>{user.name}</h1></article>;
+            }
+        `)
+        const parsed = parseSfc(result.code)
+
+        expect(parsed.errors).toEqual([])
+        expect(parsed.descriptor.scriptSetup?.content).toContain(
+            'const user = await loadUser(userId);',
+        )
+        expect(parsed.descriptor.template?.content).toContain('{{ user.name }}')
+        expect(() =>
+            compileScript(parsed.descriptor, { id: 'user-card' }),
+        ).not.toThrow()
+    })
+
+    it('preserves try/catch error handling in async Server Components', () => {
+        const result = convertReactToVue(`
+            interface User {
+                name: string;
+            }
+
+            async function fetchUser(): Promise<User> {
+                const response = await fetch('/api/user');
+                if (!response.ok) throw new Error('Unable to load user');
+                return response.json();
+            }
+
+            export default async function UserProfile() {
+                let user: User | null = null;
+                let error: string | null = null;
+                try {
+                    user = await fetchUser();
+                } catch (cause) {
+                    error = cause instanceof Error ? cause.message : String(cause);
+                }
+                return (
+                    <section>
+                        <p>{user?.name ?? 'User not found'}</p>
+                        {error ? <p role="alert">{error}</p> : null}
+                    </section>
+                );
+            }
+        `)
+        const parsed = parseSfc(result.code)
+        const script = parsed.descriptor.scriptSetup
+
+        expect(parsed.errors).toEqual([])
+        expect(script?.content).toContain('try {')
+        expect(script?.content).toContain('user = await fetchUser();')
+        expect(script?.content).toContain('} catch (cause) {')
+        expect(script?.content).toContain('error = cause instanceof Error')
+        expect(parsed.descriptor.template?.content).toContain(
+            '{{ user?.name ?? \'User not found\' }}',
+        )
+        expect(() =>
+            compileScript(parsed.descriptor, { id: 'user-profile' }),
+        ).not.toThrow()
+    })
+
+    it('rejects client hooks inside async Server Components', () => {
+        expect(() => convertReactToVue(`
+            import { useState } from 'react';
+            export default async function UserCard() {
+                const [count] = useState(0);
+                const user = await loadUser();
+                return <article>{count}{user.name}</article>;
+            }
+        `)).toThrow('React Server Components cannot use client hooks or custom hooks')
+    })
+
+    it('reports the client boundary and rejects server-action modules', () => {
+        const clientResult = convertReactToVue(`
+            'use client';
+            export default function ClientCard() {
+                return <article>Client</article>;
+            }
+        `)
+        expect(clientResult.diagnostics).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                construct: "'use client'",
+                severity: 'warning',
+            }),
+        ]))
+
+        expect(() => convertReactToVue(`
+            'use server';
+            export default async function action() {
+                return <article />;
+            }
+        `)).toThrow('Server action modules are not React component modules')
+    })
+
     it('maps React DOM property names back to Vue HTML attributes', () => {
         const result = convertReactToVue(`
             export default function Fields() {

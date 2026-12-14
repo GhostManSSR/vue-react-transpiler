@@ -41,6 +41,7 @@ export interface VueScriptResult {
     moduleStatements: t.Statement[]
     componentStatements: t.Statement[]
     states: Map<string, ComposableState>
+    isAsyncComponent: boolean
     diagnostics: Array<{
         componentName: string
         construct: string
@@ -379,7 +380,7 @@ function transformComposableDeclaration(
         if (initialValue.params.length > 0 || initialValue.async) {
             fail(componentName, 'computed', 'getter must be synchronous and have no parameters')
         }
-        let getter = t.cloneNode(initialValue, true)
+        const getter = t.cloneNode(initialValue, true)
         if (t.isArrowFunctionExpression(getter) || t.isFunctionExpression(getter)) {
             if (t.isBlockStatement(getter.body)) {
                 getter.body.body = getter.body.body.map((statement) =>
@@ -667,14 +668,11 @@ export function convertVueScript(
         sourceType: 'module',
         plugins: ['typescript', 'jsx'],
     })
+    let isAsyncComponent = false
     traverse(ast, {
         AwaitExpression(path: NodePath<t.AwaitExpression>) {
             if (!path.getFunctionParent()) {
-                fail(
-                    componentName,
-                    'async setup',
-                    'top-level await cannot be moved into a synchronous React component',
-                )
+                isAsyncComponent = true
             }
         },
     })
@@ -682,6 +680,34 @@ export function convertVueScript(
     const namespaceImports = new Set<string>()
     collectVueImports(ast.program, importedNames, namespaceImports)
     validateNamespaceCalls(ast.program, namespaceImports, componentName)
+    if (isAsyncComponent) {
+        traverse(ast, {
+            CallExpression(path: NodePath<t.CallExpression>) {
+                const composableName = getCalleeName(
+                    path.node,
+                    importedNames,
+                    namespaceImports,
+                )
+                if (composableName) {
+                    fail(
+                        componentName,
+                        composableName,
+                        'Vue composables cannot be represented inside a React Server Component',
+                    )
+                }
+                if (
+                    t.isIdentifier(path.node.callee) &&
+                    /^use[A-Z]/.test(path.node.callee.name)
+                ) {
+                    fail(
+                        componentName,
+                        path.node.callee.name,
+                        'Custom hooks cannot be represented inside a React Server Component',
+                    )
+                }
+            },
+        })
+    }
     const diagnostics: VueScriptResult['diagnostics'] = []
     const importedComposableNames = new Map<string, string>()
     for (const statement of ast.program.body) {
@@ -1048,5 +1074,11 @@ export function convertVueScript(
         }
     }
 
-    return { moduleStatements, componentStatements, states, diagnostics }
+    return {
+        moduleStatements,
+        componentStatements,
+        states,
+        isAsyncComponent,
+        diagnostics,
+    }
 }

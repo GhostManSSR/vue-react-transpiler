@@ -425,6 +425,7 @@ function createComponent(
     emitInfo: EmitInfo | null,
     template: t.Expression,
     scriptStatements: t.Statement[],
+    isAsync: boolean,
 ): t.FunctionDeclaration {
     const names = [
         ...props.map((prop) => prop.name),
@@ -447,7 +448,7 @@ function createComponent(
         ),
     )
 
-    return t.functionDeclaration(
+    const component = t.functionDeclaration(
         t.identifier(componentName),
         [propsParameter],
         t.blockStatement([
@@ -455,6 +456,8 @@ function createComponent(
             t.returnStatement(template),
         ]),
     )
+    component.async = isAsync
+    return component
 }
 
 export function generateReactCode(
@@ -467,6 +470,7 @@ export function generateReactCode(
         moduleStatements?: t.Statement[]
         componentStatements?: t.Statement[]
         propsTypeName?: string | null
+        isAsyncComponent?: boolean
     } = {},
 ): string {
     const jsxElement = parseAndTransformTemplate(
@@ -513,6 +517,7 @@ export function generateReactCode(
                 emitInfo,
                 t.identifier(jsxReturnPlaceholder),
                 options.componentStatements ?? [],
+                options.isAsyncComponent ?? false,
             ),
         ),
     ])
