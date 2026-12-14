@@ -11,9 +11,8 @@ import {
     compileTemplate,
     parse as parseSfc,
 } from '@vue/compiler-sfc'
-import { parse as parseBabel } from '@babel/parser'
 import { afterAll, describe, expect, it } from 'vitest'
-import {convertReactToVue, convertVueToReact, ReactToVueConversionError} from '../../src/index.js'
+import { convertReactToVue, ReactToVueConversionError } from '../../src/index.js'
 
 const testComponentsDirectory = mkdtempSync(
     join(tmpdir(), 'vue-react-transpiler-test-components-'),
