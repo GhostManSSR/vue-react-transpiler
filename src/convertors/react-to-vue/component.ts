@@ -7,6 +7,7 @@ export interface ComponentInfo {
     parameter: t.Identifier | t.ObjectPattern | null
     bodyStatements: t.Statement[]
     render: t.JSXElement
+    isAsync: boolean
 }
 
 function getTypeName(annotation: t.Node | null | undefined): string | null {
@@ -274,12 +275,13 @@ export function getComponent(program: t.Program): ComponentInfo {
 
             if (
                 !t.isVariableDeclaration(bodyStatement) &&
-                !t.isExpressionStatement(bodyStatement)
+                !t.isExpressionStatement(bodyStatement) &&
+                !(component.async && t.isTryStatement(bodyStatement))
             ) {
                 unsupported(
                     componentName,
                     'component body',
-                    'Only local variable declarations, supported hooks, and one JSX return are supported',
+                    'Only local variable declarations, supported hooks, try/catch in async Server Components, and one JSX return are supported',
                 )
             }
 
@@ -304,5 +306,6 @@ export function getComponent(program: t.Program): ComponentInfo {
         parameter: propsParameter,
         bodyStatements,
         render,
+        isAsync: component.async,
     }
 }
