@@ -7,7 +7,6 @@ import {
     printNode,
     transformExpression,
     transformNode,
-    type ExpressionMode,
 } from './expressions.js'
 import { transformElement } from './template.js'
 import {

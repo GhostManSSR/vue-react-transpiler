@@ -380,7 +380,7 @@ function transformComposableDeclaration(
         if (initialValue.params.length > 0 || initialValue.async) {
             fail(componentName, 'computed', 'getter must be synchronous and have no parameters')
         }
-        let getter = t.cloneNode(initialValue, true)
+        const getter = t.cloneNode(initialValue, true)
         if (t.isArrowFunctionExpression(getter) || t.isFunctionExpression(getter)) {
             if (t.isBlockStatement(getter.body)) {
                 getter.body.body = getter.body.body.map((statement) =>

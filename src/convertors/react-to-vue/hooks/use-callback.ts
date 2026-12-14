@@ -1,5 +1,5 @@
 import * as t from '@babel/types'
-import { printNode, transformExpression, transformNode } from '../expressions.js'
+import { printNode, transformExpression } from '../expressions.js'
 import type { ReactToVueDiagnostic } from '../types.js'
 import { unsupported } from './unsupported.js'
 import { isHookCall, type StateBinding } from './use-state.js'
@@ -14,7 +14,6 @@ export function transformUseCallbackCall(
     statement: t.Statement,
     states: Map<string, StateBinding>,
     componentName: string,
-    callbackIndex: number,
 ): {
     lines: string[]
     imports: string[]
